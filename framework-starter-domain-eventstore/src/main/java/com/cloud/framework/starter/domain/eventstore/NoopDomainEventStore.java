@@ -11,7 +11,6 @@ public class NoopDomainEventStore implements DomainEventStore {
     @Override
     public void appendAll(List<? extends DomainEvent> domainEvents) {
         if (domainEvents == null || domainEvents.isEmpty()) {
-            log.info("Noop domain event store ignored empty domain events.");
             return;
         }
         Require.noNulls(domainEvents, "Domain event batch must not contain null events.");

@@ -1,14 +1,17 @@
 package com.cloud.framework.starter.webflux.error;
 
 import com.cloud.framework.core.request.RequestError;
+import com.cloud.framework.core.response.Result;
 import com.cloud.framework.kernel.error.BaseException;
 import com.cloud.framework.kernel.error.Error;
 import com.cloud.framework.kernel.error.FrameworkError;
 import com.cloud.framework.kernel.error.FrameworkException;
 import jakarta.validation.ConstraintViolationException;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.server.ResponseStatusException;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,6 +46,29 @@ class WebFluxExceptionHandlerTest {
     }
 
     @Test
+    void shouldUseTheFrameworkCodeCapturedByTheException() {
+        AtomicReference<String> code = new AtomicReference<>("100020");
+        Error error = new Error() {
+            @Override
+            public String getErrorCode() {
+                return code.get();
+            }
+
+            @Override
+            public String getErrorMessage() {
+                return RequestError.REQUEST_INVALID.errorMessage();
+            }
+        };
+        FrameworkException exception = new FrameworkException(error, "internal detail");
+        code.set("100022");
+
+        ResponseEntity<Result<Void>> response = handler.failure(exception);
+
+        assertEquals("100020", response.getBody().code());
+        assertEquals(RequestError.REQUEST_INVALID.errorMessage(), response.getBody().message());
+    }
+
+    @Test
     void shouldHideUnexpectedFailureDetails() {
         var response = handler.failure(new IllegalStateException("internal failure"));
         assertEquals(500, response.getStatusCode().value());
@@ -72,7 +98,7 @@ class WebFluxExceptionHandlerTest {
         REJECTED;
 
         @Override
-        public String getErrorCode() { return "200001"; }
+        public String getErrorCode() { return "300001"; }
 
         @Override
         public String getErrorMessage() { return "业务拒绝"; }

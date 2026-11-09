@@ -33,9 +33,9 @@ class WebMvcExceptionHandlerTest {
         try (var validator = validator()) {
             MockMvc client = client(validator);
             var business = client.perform(get("/business")).andExpect(status().isOk()).andReturn();
-            assertFailure(business.getResponse().getContentAsString(), TestBusinessError.REJECTED);
+            assertFailure(business.getResponse().getContentAsString(), "300001", TestBusinessError.REJECTED.errorMessage());
             var framework = client.perform(get("/framework")).andExpect(status().isInternalServerError()).andReturn();
-            assertFailure(framework.getResponse().getContentAsString(), FrameworkError.ILLEGAL_STATE);
+            assertFailure(framework.getResponse().getContentAsString(), "100020", RequestError.REQUEST_INVALID.errorMessage());
             var unexpected = client.perform(get("/unexpected")).andExpect(status().isInternalServerError()).andReturn();
             assertFailure(unexpected.getResponse().getContentAsString(), FrameworkError.INTERNAL_ERROR);
         }
@@ -105,9 +105,13 @@ class WebMvcExceptionHandlerTest {
     }
 
     private static void assertFailure(String body, Error error) throws Exception {
+        assertFailure(body, error.errorCode(), error.errorMessage());
+    }
+
+    private static void assertFailure(String body, String code, String message) throws Exception {
         var json = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body);
-        assertEquals(error.errorCode(), json.get("code").asText());
-        assertEquals(error.errorMessage(), json.get("message").asText());
+        assertEquals(code, json.get("code").asText());
+        assertEquals(message, json.get("message").asText());
         assertTrue(json.get("data").isNull());
     }
 
@@ -124,7 +128,7 @@ class WebMvcExceptionHandlerTest {
         @GetMapping("/business")
         public String business() { throw new TestBusinessException(); }
         @GetMapping("/framework")
-        public String framework() { throw FrameworkException.illegalState("internal detail"); }
+        public String framework() { throw new FrameworkException(RequestError.REQUEST_INVALID, "internal detail"); }
         @GetMapping("/unexpected")
         public String unexpected() { throw new IllegalStateException("internal detail"); }
         @GetMapping("/explicit-status")
@@ -148,7 +152,7 @@ class WebMvcExceptionHandlerTest {
         REJECTED;
 
         @Override
-        public String getErrorCode() { return "200001"; }
+        public String getErrorCode() { return "300001"; }
 
         @Override
         public String getErrorMessage() { return "业务拒绝"; }

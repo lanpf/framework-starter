@@ -1,5 +1,6 @@
 package com.cloud.framework.starter.message.rabbitmq.delayed.template;
 
+import com.cloud.framework.kernel.error.FrameworkError;
 import com.cloud.framework.kernel.error.FrameworkException;
 import com.cloud.framework.message.error.MessageError;
 import com.cloud.framework.starter.message.rabbitmq.RabbitMessageProperties;
@@ -19,6 +20,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 class BinaryDelayedRabbitTemplateTest {
 
@@ -70,6 +72,18 @@ class BinaryDelayedRabbitTemplateTest {
         assertThatThrownBy(() -> template.convertAndSend("orders", "order-1", payload -> Duration.ofSeconds(16)))
                 .isInstanceOf(FrameworkException.class)
                 .hasFieldOrPropertyWithValue("errorCode", MessageError.DELAY_OUT_OF_RANGE.errorCode());
+    }
+
+    @Test
+    void shouldRejectNullDelaySupplierBeforeSending() {
+        RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
+        BinaryDelayedRabbitTemplate template = template(rabbitTemplate);
+
+        assertThatThrownBy(() -> template.convertAndSend("orders", "order-1", null))
+                .isInstanceOf(FrameworkException.class)
+                .hasFieldOrPropertyWithValue("errorCode", FrameworkError.ILLEGAL_ARGUMENT.errorCode());
+
+        verifyNoInteractions(rabbitTemplate);
     }
 
     private BinaryDelayedRabbitTemplate template(RabbitTemplate rabbitTemplate) {

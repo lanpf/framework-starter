@@ -62,7 +62,8 @@ public class WebMvcExceptionHandler {
     public ResponseEntity<Result<Void>> failure(Exception exception) {
         if (exception instanceof FrameworkException framework) {
             log.error("Framework controller exception.", exception);
-            return ResponseEntity.internalServerError().body(Result.failure(framework.getError()));
+            return ResponseEntity.internalServerError().body(
+                    Result.failure(framework.getErrorCode(), framework.getError().errorMessage()));
         }
         if (exception instanceof BaseException base) {
             return ResponseEntity.ok(Result.failure(base));

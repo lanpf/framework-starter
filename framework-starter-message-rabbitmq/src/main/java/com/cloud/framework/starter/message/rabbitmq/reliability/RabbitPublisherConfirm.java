@@ -1,6 +1,7 @@
 package com.cloud.framework.starter.message.rabbitmq.reliability;
 
 import com.cloud.framework.kernel.error.FrameworkException;
+import com.cloud.framework.kernel.validation.Require;
 import com.cloud.framework.message.error.MessageError;
 import com.cloud.framework.starter.message.rabbitmq.RabbitMessageProperties;
 import jakarta.validation.constraints.NotNull;
@@ -30,12 +31,12 @@ public class RabbitPublisherConfirm {
     ) {
         if (this.properties.getProducer().getReliabilityMode()
                 != RabbitMessageProperties.ProducerReliabilityMode.PUBLISHER_CONFIRM) {
-            nativeSender.run();
+            Require.notNull(nativeSender, "Rabbit native sender must not be null.").run();
             return;
         }
 
         CorrelationData correlationData = new CorrelationData();
-        confirmSender.accept(correlationData);
+        Require.notNull(confirmSender, "Rabbit confirm sender must not be null.").accept(correlationData);
         await(correlationData, this.properties.getProducer().getConfirmTimeout());
     }
 
@@ -51,6 +52,8 @@ public class RabbitPublisherConfirm {
             );
         }
 
+        Require.notNull(rabbitTemplate, "Rabbit template must not be null.");
+        Require.notNull(confirmSender, "Rabbit batch confirm sender must not be null.");
         rabbitTemplate.invoke(operations -> {
             List<CorrelationData> correlationDataList = confirmSender.apply(operations);
             awaitAll(correlationDataList, this.properties.getProducer().getConfirmTimeout());
@@ -85,6 +88,10 @@ public class RabbitPublisherConfirm {
     }
 
     private void awaitAll(List<CorrelationData> correlationDataList, Duration timeout) {
+        Require.noNulls(correlationDataList, () -> new FrameworkException(
+                MessageError.PUBLISHER_CONFIRM_FAILED,
+                "Rabbit batch confirm sender must return a non-null list of non-null correlations."
+        ));
         CompletableFuture<?>[] futures = correlationDataList.stream()
                 .map(CorrelationData::getFuture)
                 .toArray(CompletableFuture[]::new);
@@ -126,6 +133,9 @@ public class RabbitPublisherConfirm {
                             + ", replyText=" + returnedMessage.getReplyText()
             );
         }
+        Require.notNull(confirm, () -> new FrameworkException(
+                MessageError.PUBLISHER_CONFIRM_FAILED, "Rabbit publisher confirm result must not be null."
+        ));
         if (!confirm.isAck()) {
             throw new FrameworkException(
                     MessageError.PUBLISHER_CONFIRM_FAILED,

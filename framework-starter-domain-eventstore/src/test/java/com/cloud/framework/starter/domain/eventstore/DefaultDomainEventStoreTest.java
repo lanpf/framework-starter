@@ -1,14 +1,20 @@
 package com.cloud.framework.starter.domain.eventstore;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import com.cloud.framework.domain.AbstractDomainEvent;
+import com.cloud.framework.domain.DomainEvent;
 import com.cloud.framework.id.LongIdGenerator;
+import com.cloud.framework.kernel.error.FrameworkError;
+import com.cloud.framework.kernel.error.FrameworkException;
 import com.cloud.framework.starter.domain.eventstore.persistence.DomainEventEnvelope;
 import com.cloud.framework.starter.domain.eventstore.persistence.DomainEventEnvelopePersistenceMapper;
 import com.cloud.framework.starter.domain.eventstore.persistence.DomainEventEnvelopePersistenceRepository;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
@@ -37,6 +43,23 @@ class DefaultDomainEventStoreTest {
         assertEquals(List.of(101L, 102L), storedEvents.stream().map(DomainEventEnvelope::eventId).toList());
         assertEquals(List.of("TestDomainEvent", "TestDomainEvent"),
                 storedEvents.stream().map(DomainEventEnvelope::eventType).toList());
+    }
+
+    @Test
+    void shouldRejectNullEventsBeforeTakingAnIdOrPersisting() {
+        DefaultDomainEventStore store = new DefaultDomainEventStore(
+                events -> fail("Invalid batch must not be persisted"),
+                (id, event) -> fail("Invalid batch must not reach the mapper"),
+                name -> fail("Invalid batch must not allocate an ID")
+        );
+        DomainEvent first = new TestDomainEvent(Instant.EPOCH);
+
+        store.appendAll(null);
+        store.appendAll(List.of());
+        FrameworkException failure = assertThrows(FrameworkException.class,
+                () -> store.appendAll(Arrays.asList(first, null)));
+
+        assertEquals(FrameworkError.ILLEGAL_ARGUMENT.errorCode(), failure.getErrorCode());
     }
 
     private static final class TestDomainEvent extends AbstractDomainEvent {

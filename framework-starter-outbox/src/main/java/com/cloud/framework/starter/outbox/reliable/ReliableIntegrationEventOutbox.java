@@ -1,6 +1,7 @@
 package com.cloud.framework.starter.outbox.reliable;
 
 import com.cloud.framework.kernel.error.FrameworkException;
+import com.cloud.framework.kernel.validation.Require;
 import com.cloud.framework.message.integration.IntegrationEvent;
 import com.cloud.framework.message.integration.IntegrationEventOutbox;
 import com.cloud.framework.starter.outbox.persistence.IntegrationEventOutboxEnvelope;
@@ -30,6 +31,7 @@ public class ReliableIntegrationEventOutbox implements IntegrationEventOutbox {
         if (CollectionUtils.isEmpty(events)) {
             return;
         }
+        Require.noNulls(events, "Outbox batch must not contain null events.");
         validateBatch(events);
         Instant createdAt = clock.instant();
         String batchId = events.get(0).getEventId();

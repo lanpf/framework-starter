@@ -139,6 +139,27 @@ class RabbitPublisherConfirmTest {
                 .hasMessageContaining("nack");
     }
 
+    @Test
+    void shouldClassifyNullBatchConfirmResultAsConfirmFailure() {
+        RabbitPublisherConfirm publisherConfirm = new RabbitPublisherConfirm(confirmProperties());
+        RabbitTemplate rabbitTemplate = scopedRabbitTemplate();
+
+        assertThatThrownBy(() -> publisherConfirm.sendBatch(rabbitTemplate, operations -> null))
+                .isInstanceOf(FrameworkException.class)
+                .hasFieldOrPropertyWithValue("errorCode", MessageError.PUBLISHER_CONFIRM_FAILED.errorCode());
+    }
+
+    @Test
+    void shouldPropagateExceptionsThrownByTheBatchSender() {
+        RabbitPublisherConfirm publisherConfirm = new RabbitPublisherConfirm(confirmProperties());
+        RabbitTemplate rabbitTemplate = scopedRabbitTemplate();
+        IllegalStateException failure = new IllegalStateException("sender failed");
+
+        assertThatThrownBy(() -> publisherConfirm.sendBatch(rabbitTemplate, operations -> {
+            throw failure;
+        })).isSameAs(failure);
+    }
+
     private RabbitTemplate scopedRabbitTemplate() {
         RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
         RabbitOperations operations = mock(RabbitOperations.class);

@@ -1,5 +1,6 @@
 package com.cloud.framework.starter.outbox.direct;
 
+import com.cloud.framework.kernel.validation.Require;
 import com.cloud.framework.message.integration.IntegrationEvent;
 import com.cloud.framework.message.integration.IntegrationEventOutbox;
 import com.cloud.framework.message.integration.IntegrationEventPublisher;
@@ -17,6 +18,7 @@ public class DirectIntegrationEventOutbox implements IntegrationEventOutbox {
         if (CollectionUtils.isEmpty(events)) {
             return;
         }
+        Require.noNulls(events, "Outbox batch must not contain null events.");
         integrationEventPublisher.publishAll(events);
     }
 }

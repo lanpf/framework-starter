@@ -1,6 +1,7 @@
 package com.cloud.framework.starter.message.rabbitmq.delayed.template;
 
 import com.cloud.framework.kernel.error.FrameworkException;
+import com.cloud.framework.kernel.validation.Require;
 import com.cloud.framework.message.error.MessageError;
 import com.cloud.framework.starter.message.rabbitmq.delayed.DelayedRabbitTopologyRegistry;
 import com.cloud.framework.starter.message.rabbitmq.delayed.support.DelayedRabbitMessageSupport;
@@ -32,6 +33,7 @@ public class BinaryDelayedRabbitTemplate implements DelayedRabbitTemplate {
     @Override
     public void send(String destination, Message message, Duration delay) {
         validateDestination(destination);
+        Require.notNull(message, "Rabbit message must not be null.");
         RabbitRoute route = route(destination, delay);
         this.publisherConfirm.send(
                 () -> this.rabbitTemplate.send(
@@ -51,6 +53,8 @@ public class BinaryDelayedRabbitTemplate implements DelayedRabbitTemplate {
     @Override
     public void sendBatch(String destination, List<Message> messages, Duration delay) {
         validateDestination(destination);
+        Require.notEmpty(messages, "Rabbit message batch must not be null or empty.");
+        Require.noNulls(messages, "Rabbit message batch must not contain null messages.");
         RabbitRoute route = route(destination, delay);
         this.publisherConfirm.sendBatch(this.rabbitTemplate, operations -> {
             List<CorrelationData> correlationDataList = new ArrayList<>(messages.size());
@@ -76,6 +80,9 @@ public class BinaryDelayedRabbitTemplate implements DelayedRabbitTemplate {
             Function<? super T, Duration> delaySupplier
     ) {
         validateDestination(destination);
+        Require.notNull(payload, "Rabbit payload must not be null.");
+        Require.notNull(headersSupplier, "Rabbit headers supplier must not be null.");
+        Require.notNull(delaySupplier, "Rabbit delay supplier must not be null.");
         RabbitRoute route = route(destination, delaySupplier.apply(payload));
         Map<String, Object> headers = headersSupplier.apply(payload);
         this.publisherConfirm.send(
@@ -103,6 +110,10 @@ public class BinaryDelayedRabbitTemplate implements DelayedRabbitTemplate {
             Function<? super T, Duration> delaySupplier
     ) {
         validateDestination(destination);
+        Require.notEmpty(payloads, "Rabbit payload batch must not be null or empty.");
+        Require.noNulls(payloads, "Rabbit payload batch must not contain null payloads.");
+        Require.notNull(headersSupplier, "Rabbit headers supplier must not be null.");
+        Require.notNull(delaySupplier, "Rabbit delay supplier must not be null.");
         this.publisherConfirm.sendBatch(this.rabbitTemplate, operations -> {
             List<CorrelationData> correlationDataList = new ArrayList<>(payloads.size());
             payloads.forEach(payload -> {
@@ -157,7 +168,7 @@ public class BinaryDelayedRabbitTemplate implements DelayedRabbitTemplate {
     }
 
     private void validateDestination(String destination) {
-        if (!this.topologyRegistry.destinations().contains(destination)) {
+        if (destination == null || !this.topologyRegistry.destinations().contains(destination)) {
             throw new FrameworkException(
                     MessageError.DESTINATION_NOT_CONFIGURED,
                     "Rabbit delayed message destination is not configured: " + destination

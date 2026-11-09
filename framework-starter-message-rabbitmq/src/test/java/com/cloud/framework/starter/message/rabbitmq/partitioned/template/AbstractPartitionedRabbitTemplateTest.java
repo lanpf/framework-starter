@@ -1,5 +1,6 @@
 package com.cloud.framework.starter.message.rabbitmq.partitioned.template;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -7,16 +8,19 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.cloud.framework.kernel.error.FrameworkError;
+import com.cloud.framework.kernel.error.FrameworkException;
 import com.cloud.framework.starter.message.rabbitmq.RabbitMessageProperties;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.PartitionedRabbitProperties;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.support.PartitionedRabbitMessageSupport;
 import com.cloud.framework.starter.message.rabbitmq.reliability.RabbitPublisherConfirm;
+import com.cloud.framework.starter.message.rabbitmq.topology.RabbitRoute;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-
-import com.cloud.framework.starter.message.rabbitmq.topology.RabbitRoute;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import org.junit.jupiter.api.Test;
@@ -77,6 +81,21 @@ class AbstractPartitionedRabbitTemplateTest {
                 any(MessagePostProcessor.class),
                 any(CorrelationData.class)
         );
+    }
+
+    @Test
+    void shouldRejectNullPayloadBeforeOpeningBatchChannel() {
+        RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
+        TestPartitionedRabbitTemplate template = new TestPartitionedRabbitTemplate(
+                rabbitTemplate, new RabbitPublisherConfirm(confirmProperties()));
+        BatchPayload first = new BatchPayload("first", "partition-a");
+
+        assertThatThrownBy(() -> template.convertAndSendBatch(
+                "orders", Arrays.asList(first, null), payload -> null, BatchPayload::getPartitionArg))
+                .isInstanceOf(FrameworkException.class)
+                .hasFieldOrPropertyWithValue("errorCode", FrameworkError.ILLEGAL_ARGUMENT.errorCode());
+
+        verifyNoInteractions(rabbitTemplate);
     }
 
     private RabbitMessageProperties confirmProperties() {

@@ -3,6 +3,7 @@ package com.cloud.framework.starter.domain.eventstore;
 import com.cloud.framework.domain.DomainEvent;
 import com.cloud.framework.domain.DomainEventStore;
 import com.cloud.framework.id.LongIdGenerator;
+import com.cloud.framework.kernel.validation.Require;
 import com.cloud.framework.starter.domain.eventstore.persistence.DomainEventEnvelopePersistenceMapper;
 import com.cloud.framework.starter.domain.eventstore.persistence.DomainEventEnvelopePersistenceRepository;
 import java.util.List;
@@ -21,6 +22,7 @@ public class DefaultDomainEventStore implements DomainEventStore {
         if (domainEvents == null || domainEvents.isEmpty()) {
             return;
         }
+        Require.noNulls(domainEvents, "Domain event batch must not contain null events.");
         repository.saveAll(domainEvents.stream()
                 .map(domainEvent -> mapper.toEnvelope(
                         idGenerator.nextId(ID_GENERATOR_NAME),

@@ -1,6 +1,7 @@
 package com.cloud.framework.starter.message.rabbitmq.partitioned.template;
 
 import com.cloud.framework.kernel.error.FrameworkException;
+import com.cloud.framework.kernel.validation.Require;
 import com.cloud.framework.message.error.MessageError;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.PartitionedRabbitTopologyRegistry;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.support.PartitionedRabbitMessageSupport;
@@ -31,6 +32,7 @@ public abstract class AbstractPartitionedRabbitTemplate implements PartitionedRa
     @Override
     public void send(String destination, Message message, Object partitionArg) {
         validateDestination(destination);
+        Require.notNull(message, "Rabbit message must not be null.");
         RabbitRoute route = route(destination, partitionArg);
         PartitionedRabbitMessageSupport.setPartitionHeader(message, partitionArg);
         this.publisherConfirm.send(
@@ -55,6 +57,8 @@ public abstract class AbstractPartitionedRabbitTemplate implements PartitionedRa
             Object partitionArg
     ) {
         validateDestination(destination);
+        Require.notEmpty(messages, "Rabbit message batch must not be null or empty.");
+        Require.noNulls(messages, "Rabbit message batch must not contain null messages.");
         RabbitRoute route = route(destination, partitionArg);
         this.publisherConfirm.sendBatch(this.rabbitTemplate, operations -> {
             List<CorrelationData> correlationDataList = new ArrayList<>(messages.size());
@@ -81,6 +85,9 @@ public abstract class AbstractPartitionedRabbitTemplate implements PartitionedRa
             Function<? super T, ?> partitionArgSupplier) {
         validateDestination(destination);
 
+        Require.notNull(payload, "Rabbit payload must not be null.");
+        Require.notNull(headersSupplier, "Rabbit headers supplier must not be null.");
+        Require.notNull(partitionArgSupplier, "Rabbit partition argument supplier must not be null.");
         Object partitionArg = partitionArgSupplier.apply(payload);
         Map<String, Object> headers = headersSupplier.apply(payload);
 
@@ -110,6 +117,10 @@ public abstract class AbstractPartitionedRabbitTemplate implements PartitionedRa
             Function<? super T, ?> partitionArgSupplier
     ) {
         validateDestination(destination);
+        Require.notEmpty(payloads, "Rabbit payload batch must not be null or empty.");
+        Require.noNulls(payloads, "Rabbit payload batch must not contain null payloads.");
+        Require.notNull(headersSupplier, "Rabbit headers supplier must not be null.");
+        Require.notNull(partitionArgSupplier, "Rabbit partition argument supplier must not be null.");
         this.publisherConfirm.sendBatch(this.rabbitTemplate, operations -> {
             List<CorrelationData> correlationDataList = new ArrayList<>(payloads.size());
             payloads.forEach(payload -> {
@@ -132,7 +143,7 @@ public abstract class AbstractPartitionedRabbitTemplate implements PartitionedRa
     }
 
     private void validateDestination(String destination) {
-        if (!this.topologyRegistry.destinations().contains(destination)) {
+        if (destination == null || !this.topologyRegistry.destinations().contains(destination)) {
             throw new FrameworkException(
                     MessageError.DESTINATION_NOT_CONFIGURED,
                     "Rabbit partitioned message destination is not configured: " + destination

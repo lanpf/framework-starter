@@ -37,10 +37,10 @@ class WebFluxExceptionHttpTest {
             WebTestClient client = WebTestClient.bindToApplicationContext(context).build();
             byte[] business = client.get().uri("/business").exchange().expectStatus().isOk()
                     .expectBody().returnResult().getResponseBody();
-            assertFailure(business, TestBusinessError.REJECTED);
+            assertFailure(business, "300001", TestBusinessError.REJECTED.errorMessage());
             byte[] framework = client.get().uri("/framework").exchange().expectStatus().is5xxServerError()
                     .expectBody().returnResult().getResponseBody();
-            assertFailure(framework, FrameworkError.ILLEGAL_STATE);
+            assertFailure(framework, "100020", RequestError.REQUEST_INVALID.errorMessage());
             byte[] unexpected = client.get().uri("/unexpected").exchange().expectStatus().is5xxServerError()
                     .expectBody().returnResult().getResponseBody();
             assertFailure(unexpected, FrameworkError.INTERNAL_ERROR);
@@ -110,9 +110,13 @@ class WebFluxExceptionHttpTest {
     }
 
     private static void assertFailure(byte[] body, Error error) throws Exception {
+        assertFailure(body, error.errorCode(), error.errorMessage());
+    }
+
+    private static void assertFailure(byte[] body, String code, String message) throws Exception {
         var json = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body);
-        assertEquals(error.errorCode(), json.get("code").asText());
-        assertEquals(error.errorMessage(), json.get("message").asText());
+        assertEquals(code, json.get("code").asText());
+        assertEquals(message, json.get("message").asText());
         assertTrue(json.get("data").isNull());
     }
 
@@ -157,7 +161,7 @@ class WebFluxExceptionHttpTest {
         @GetMapping("/business")
         public String business() { throw new TestBusinessException(); }
         @GetMapping("/framework")
-        public String framework() { throw FrameworkException.illegalState("internal detail"); }
+        public String framework() { throw new FrameworkException(RequestError.REQUEST_INVALID, "internal detail"); }
         @GetMapping("/unexpected")
         public String unexpected() { throw new IllegalStateException("internal detail"); }
         @GetMapping("/explicit-status")
@@ -187,7 +191,7 @@ class WebFluxExceptionHttpTest {
         REJECTED;
 
         @Override
-        public String getErrorCode() { return "200001"; }
+        public String getErrorCode() { return "300001"; }
 
         @Override
         public String getErrorMessage() { return "业务拒绝"; }

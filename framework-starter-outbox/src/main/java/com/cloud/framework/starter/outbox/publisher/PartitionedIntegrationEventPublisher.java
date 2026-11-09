@@ -1,6 +1,7 @@
 package com.cloud.framework.starter.outbox.publisher;
 
 import com.cloud.framework.kernel.error.FrameworkException;
+import com.cloud.framework.kernel.validation.Require;
 import com.cloud.framework.message.PartitionedOperations;
 import com.cloud.framework.message.integration.IntegrationEvent;
 import com.cloud.framework.message.integration.IntegrationEventHeaders;
@@ -18,6 +19,7 @@ public class PartitionedIntegrationEventPublisher implements IntegrationEventPub
 
     @Override
     public void publish(IntegrationEvent event) {
+        Require.notNull(event, "Integration event must not be null.");
         partitionedOperations.convertAndSend(
                 event.getAggregateType(),
                 event,
@@ -28,6 +30,8 @@ public class PartitionedIntegrationEventPublisher implements IntegrationEventPub
 
     @Override
     public void publishAll(List<? extends IntegrationEvent> events) {
+        Require.notEmpty(events, "Integration event batch must not be null or empty.");
+        Require.noNulls(events, "Integration event batch must not contain null events.");
         partitionedOperations.convertAndSendBatch(
                 resolveDestination(events),
                 events,

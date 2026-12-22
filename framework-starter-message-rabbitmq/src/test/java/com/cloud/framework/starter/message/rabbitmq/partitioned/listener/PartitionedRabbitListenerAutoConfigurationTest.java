@@ -47,7 +47,7 @@ class PartitionedRabbitListenerAutoConfigurationTest {
                         mock(ConnectionFactory.class),
                         new SimpleRabbitListenerContainerFactoryConfigurer(new RabbitProperties()),
                         properties,
-                        customizerProvider
+                        customizerProvider, mock()
                 )
                 .createListenerContainer(endpoint("simple"));
 
@@ -73,7 +73,7 @@ class PartitionedRabbitListenerAutoConfigurationTest {
                         mock(ConnectionFactory.class),
                         new DirectRabbitListenerContainerFactoryConfigurer(new RabbitProperties()),
                         properties,
-                        customizerProvider
+                        customizerProvider, mock()
                 )
                 .createListenerContainer(endpoint("direct"));
 

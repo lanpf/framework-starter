@@ -78,6 +78,17 @@ class ReliableIntegrationEventOutboxConfigurationTest {
     }
 
     @Test
+    void shouldRejectUnusableRecoveryBudgetsAndBatchLimits() {
+        for (String property : new String[]{"max-events-per-batch=0", "send-reserve-millis=-1",
+                "publishing-timeout=5000", "max-run-millis=4999"}) {
+            new ApplicationContextRunner()
+                    .withUserConfiguration(RetryPropertiesConfiguration.class)
+                    .withPropertyValues("framework.outbox.integration-event.recovery." + property)
+                    .run(context -> assertThat(context).hasFailed());
+        }
+    }
+
+    @Test
     void shouldBindPublishingTimeout() {
         new ApplicationContextRunner()
                 .withUserConfiguration(RetryPropertiesConfiguration.class)

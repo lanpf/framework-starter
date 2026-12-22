@@ -1,4 +1,4 @@
-<!-- engineering-standards:begin version=3.2.0 -->
+<!-- engineering-standards:begin version=3.3.2 -->
 ## Shared engineering guidance
 
 Rule markers: [REQUIRED] is release-blocking, [DEFAULT] applies unless a concrete deviation reason is recorded, [ADVISORY] is optional guidance; [BASELINE] rules are preloaded for every change, [TOPIC] rules apply when the affected capability matches.
@@ -18,11 +18,11 @@ Rule markers: [REQUIRED] is release-blocking, [DEFAULT] applies unless a concret
 - Developing, changing, or reviewing service code under the shared engineering standards during development: use `$develop-service`.
 - Implementing or reviewing cross-instance locking, reliable event publication, message consumption, partitioning, dead letters, delayed messages, or related failure handling.: use `$develop-distributed`.
 - Designing, implementing, or reviewing compensation, reconciliation, repair, cleanup, batch recovery, or fallback workflows: use `$develop-compensation`.
-- Writing, running, or reviewing integration tests in the smoke-test phase: use `$test-integration`.
+- Writing, running, or reviewing focused integration regressions or smoke tests: use `$test-integration`.
 - Planning or applying coordinated standards-driven layered service refactors: use `$refactor-service`.
 
 <!-- engineering-standards:end -->
 
 ## Project documentation entry
 
-- Project documentation entry: `docs/RESPONSIBILITIES.md` — module responsibilities and internal constraints of `framework-starter`; read it before changing any `framework-starter-*` module.
+- Project documentation entry: `docs/SCOPE.md` — module responsibilities and public contracts of `framework-starter`; read it before changing any `framework-starter-*` module. See `docs/TECH.md` for internal design and verification.

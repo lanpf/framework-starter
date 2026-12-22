@@ -59,7 +59,7 @@ class PartitionedEventOutboxRabbitMqIT {
 
     @Container
     private static final RabbitMQContainer RABBITMQ = new RabbitMQContainer(
-            DockerImageName.parse("rabbitmq:4.2.8-management")
+            DockerImageName.parse(System.getProperty("test.rabbitmq.image"))
     );
 
     private final List<ConfigurableApplicationContext> contexts = new ArrayList<>();
@@ -86,7 +86,9 @@ class PartitionedEventOutboxRabbitMqIT {
         awaitFourQueuesWithTwoConsumers(firstContext);
 
         IntegrationEventOutbox outbox = firstContext.getBean(IntegrationEventOutbox.class);
-        outbox.appendAll(events());
+        for (int partition = 0; partition < PARTITIONS; partition++) {
+            outbox.appendAll(events(partition));
+        }
 
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
                 assertThat(CONSUMPTION_PROBE.invocationCount()).isEqualTo(EVENT_COUNT)
@@ -162,21 +164,19 @@ class PartitionedEventOutboxRabbitMqIT {
         assertThat(CONSUMPTION_PROBE.countByPartition(partition)).isEqualTo(EVENTS_PER_PARTITION);
     }
 
-    private List<TestIntegrationEvent> events() {
+    private List<TestIntegrationEvent> events(int partition) {
         Instant occurredAt = Instant.now();
-        List<TestIntegrationEvent> events = new ArrayList<>(EVENT_COUNT);
+        List<TestIntegrationEvent> events = new ArrayList<>(EVENTS_PER_PARTITION);
         for (int sequence = 0; sequence < EVENTS_PER_PARTITION; sequence++) {
-            for (int partition = 0; partition < PARTITIONS; partition++) {
-                events.add(new TestIntegrationEvent(
-                        "event-" + partition + "-" + sequence,
-                        occurredAt,
-                        DESTINATION,
-                        partitionKey(partition),
-                        partition,
-                        sequence,
-                        "payload-" + partition + "-" + sequence
-                ));
-            }
+            events.add(new TestIntegrationEvent(
+                    "event-" + partition + "-" + sequence,
+                    occurredAt,
+                    DESTINATION,
+                    partitionKey(partition),
+                    partition,
+                    sequence,
+                    "payload-" + partition + "-" + sequence
+            ));
         }
         return events;
     }

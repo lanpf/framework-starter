@@ -1,11 +1,11 @@
 package com.cloud.framework.starter.outbox.error;
 
-import com.cloud.framework.kernel.error.BaseError;
 import com.cloud.framework.kernel.error.ErrorCodeNamespace;
 import com.cloud.framework.kernel.error.ErrorCodePrefix;
 import com.cloud.framework.kernel.error.ErrorCodeRange;
+import com.cloud.framework.kernel.error.TechError;
 
-public enum OutboxError implements BaseError {
+public enum OutboxError implements TechError {
     SERIALIZATION_FAILED(500, "Outbox event serialization failed"),
     DESERIALIZATION_FAILED(501, "Outbox event deserialization failed"),
     BATCH_AGGREGATE_MISMATCH(502, "Outbox batch contains multiple aggregates"),

@@ -32,7 +32,7 @@ import org.springframework.amqp.rabbit.core.RabbitTemplate;
 
 class AbstractPartitionedRabbitTemplateTest {
     @Test
-    void sendsPayloadBatchInOneChannelScopeWithPerPayloadRouting() {
+    void shouldSendPayloadBatchInOneChannelScopeWithPerPayloadRouting() {
         RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
         RabbitOperations operations = mock(RabbitOperations.class);
         when(rabbitTemplate.invoke(any())).thenAnswer(invocation -> {

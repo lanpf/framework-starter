@@ -12,12 +12,14 @@
 - **API-CONTENTS-001** **[REQUIRED][TOPIC]** — API may contain command, query, response, event, enum, and constants packages; enums represent finite values and constants represent headers, topics, event types, and similar fixed values.
 - **API-FACADE-INPUT-001** **[REQUIRED][TOPIC]** — Facade inputs implement `Request` and use complete immutable API command/query records independent of HTTP binding and header injection.
 - **API-FACADE-OUTPUT-001** **[REQUIRED][TOPIC]** — Facade outputs use `Result<T>` or paged `PageResult<T>`; use `Result<Void>` for no payload and `Result<List<T>>` for nonpaged collections.
+- **API-FACADE-RESULT-001** **[REQUIRED][TOPIC]** — Failed responses carry null data. Successful `PageResult` normalizes absent lists to empty. `Result` retains the payload reference. `PageResult` isolates list structure but shares elements. Apply the public exception conversion and collection ownership rules.
 - **API-EVENT-001** **[REQUIRED][TOPIC]** — API integration events implement `IntegrationEvent`; they may be mapped from domain events but must use distinct types.
 
 ## Domain
 
 - **DOMAIN-MODEL-001** **[REQUIRED][TOPIC]** — Use aggregate roots as consistency boundaries and define entities, value objects, domain services, repository contracts, and domain events around the domain model.
 - **DOMAIN-ENTITY-ID-001** **[REQUIRED][TOPIC]** — A domain entity identifier extends `EntityId`. Each project provides type-specific bases such as `StringEntityId` and `LongEntityId`, centralizes value-type validation by overriding `validate()`, and overrides it again in a concrete identifier only for additional constraints.
+- **DOMAIN-ENTITY-ID-CONSTRUCTION-001** **[REQUIRED][TOPIC]** — `EntityId` stores `normalize(value)` before calling `validate()`. Override normalize for canonicalization. Neither hook may read uninitialized subclass fields. Call `super.validate()` before adding subclass constraints.
 - **DOMAIN-STATE-CHANGE-001** **[REQUIRED][TOPIC]** — Aggregate roots and entities change state only through domain behavior.
 - **DOMAIN-VALUE-IMMUTABILITY-001** **[REQUIRED][TOPIC]** — Value objects are immutable.
 - **DOMAIN-SERVICE-SCOPE-001** **[REQUIRED][TOPIC]** — Domain services contain only cross-aggregate rules or rules not belonging to a single aggregate.

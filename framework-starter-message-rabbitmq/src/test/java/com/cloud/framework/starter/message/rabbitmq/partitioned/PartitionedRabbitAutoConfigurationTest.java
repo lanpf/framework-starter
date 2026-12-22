@@ -24,13 +24,13 @@ class PartitionedRabbitAutoConfigurationTest {
             .withConfiguration(AutoConfigurations.of(PartitionedRabbitAutoConfiguration.class));
 
     @Test
-    void usesHashSelectorByDefault() {
+    void shouldUseHashSelectorByDefault() {
         this.contextRunner.run(context -> assertThat(context.getBean(MessageQueueSelector.class))
                 .isInstanceOf(HashMessageQueueSelector.class));
     }
 
     @Test
-    void usesConsistentHashSelectorWhenConfigured() {
+    void shouldUseConsistentHashSelectorWhenConfigured() {
         this.contextRunner
                 .withPropertyValues("framework.rabbitmq.partitioned.selector.algorithm=consistent-hash")
                 .run(context -> {
@@ -42,7 +42,7 @@ class PartitionedRabbitAutoConfigurationTest {
     }
 
     @Test
-    void failsClearlyWhenConsistentHashDependencyIsMissing() {
+    void shouldFailClearlyWhenConsistentHashDependencyIsMissing() {
         this.contextRunner
                 .withClassLoader(new FilteredClassLoader("com.google.common.hash"))
                 .withPropertyValues("framework.rabbitmq.partitioned.selector.algorithm=consistent-hash")
@@ -57,7 +57,7 @@ class PartitionedRabbitAutoConfigurationTest {
     }
 
     @Test
-    void backsOffToCustomSelectorWithoutGuava() {
+    void shouldBackOffToCustomSelectorWithoutGuava() {
         this.contextRunner
                 .withClassLoader(new FilteredClassLoader("com.google.common.hash"))
                 .withUserConfiguration(CustomSelectorConfiguration.class)
@@ -70,28 +70,28 @@ class PartitionedRabbitAutoConfigurationTest {
     }
 
     @Test
-    void doesNotConfigureSelectorForConsistentHashPluginRouting() {
+    void shouldNotConfigureSelectorForConsistentHashPluginRouting() {
         this.contextRunner
                 .withPropertyValues("framework.rabbitmq.partitioned.routing-mode=consistent-hash-plugin")
                 .run(context -> assertThat(context).doesNotHaveBean(MessageQueueSelector.class));
     }
 
     @Test
-    void doesNotConfigureTemplateWithoutPublisherConfirm() {
+    void shouldNotConfigureTemplateWithoutPublisherConfirm() {
         this.contextRunner
                 .withUserConfiguration(RabbitTemplateConfiguration.class)
                 .run(context -> assertThat(context).doesNotHaveBean(PartitionedRabbitTemplate.class));
     }
 
     @Test
-    void configuresTemplateWhenRequiredBeansExist() {
+    void shouldConfigureTemplateWhenRequiredBeansExist() {
         this.contextRunner
                 .withUserConfiguration(RabbitTemplateConfiguration.class, PublisherConfirmAutoConfiguration.class)
                 .run(context -> assertThat(context).hasSingleBean(PartitionedRabbitTemplate.class));
     }
 
     @Test
-    void configuresInitializerForCustomDeclarerWithoutAmqpAdmin() {
+    void shouldConfigureInitializerForCustomDeclarerWithoutAmqpAdmin() {
         this.contextRunner
                 .withUserConfiguration(CustomTopologyDeclarerConfiguration.class)
                 .run(context -> assertThat(context)

@@ -7,7 +7,7 @@
     <parent>
         <groupId>com.cloud</groupId>
         <artifactId>framework-starter</artifactId>
-        <version>0.5.0-SNAPSHOT</version>
+        <version>0.6.0-SNAPSHOT</version>
     </parent>
 
     <artifactId>framework-starter-tests</artifactId>
@@ -21,14 +21,32 @@
         <module>framework-starter-message-rabbitmq-delayed-test</module>
         <module>framework-starter-outbox-rabbitmq-test</module>
         <module>framework-starter-outbox-jpa-rabbitmq-test</module>
+        <module>framework-starter-logging-test</module>
+        <module>framework-starter-audit-actuator-test</module>
     </modules>
 
     <properties>
+        <test.rabbitmq.image>rabbitmq:4.4.2-management</test.rabbitmq.image>
+        <test.redis.image>redis:8.2.13</test.redis.image>
         <maven.install.skip>true</maven.install.skip>
         <maven.deploy.skip>true</maven.deploy.skip>
     </properties>
 
     <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-failsafe-plugin</artifactId>
+                    <configuration>
+                        <systemPropertyVariables>
+                            <test.rabbitmq.image>${test.rabbitmq.image}</test.rabbitmq.image>
+                            <test.redis.image>${test.redis.image}</test.redis.image>
+                        </systemPropertyVariables>
+                    </configuration>
+                </plugin>
+            </plugins>
+        </pluginManagement>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

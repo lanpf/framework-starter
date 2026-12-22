@@ -1,10 +1,16 @@
 package com.cloud.framework.starter.webflux.error;
 
 import com.cloud.framework.core.request.RequestError;
-import com.cloud.framework.kernel.error.BaseException;
+import com.cloud.framework.kernel.error.BizError;
+import com.cloud.framework.kernel.error.BizException;
+import com.cloud.framework.kernel.error.ErrorCodeNamespace;
+import com.cloud.framework.kernel.error.ErrorCodePrefix;
 import com.cloud.framework.kernel.error.Error;
 import com.cloud.framework.kernel.error.FrameworkError;
 import com.cloud.framework.kernel.error.FrameworkException;
+import com.cloud.framework.kernel.error.TechException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -33,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class WebFluxExceptionHttpTest {
     @Test
     void shouldPreserveBusinessErrorsAndReturnServerErrorsForUnexpectedFailures() throws Exception {
-        try (var context = context()) {
+        try (AnnotationConfigReactiveWebApplicationContext context = context()) {
             WebTestClient client = WebTestClient.bindToApplicationContext(context).build();
             byte[] business = client.get().uri("/business").exchange().expectStatus().isOk()
                     .expectBody().returnResult().getResponseBody();
@@ -41,6 +47,9 @@ class WebFluxExceptionHttpTest {
             byte[] framework = client.get().uri("/framework").exchange().expectStatus().is5xxServerError()
                     .expectBody().returnResult().getResponseBody();
             assertFailure(framework, "100020", RequestError.REQUEST_INVALID.errorMessage());
+            byte[] technical = client.get().uri("/technical").exchange().expectStatus().isEqualTo(500)
+                    .expectBody().returnResult().getResponseBody();
+            assertFailure(technical, RequestError.REQUEST_INVALID);
             byte[] unexpected = client.get().uri("/unexpected").exchange().expectStatus().is5xxServerError()
                     .expectBody().returnResult().getResponseBody();
             assertFailure(unexpected, FrameworkError.INTERNAL_ERROR);
@@ -49,7 +58,7 @@ class WebFluxExceptionHttpTest {
 
     @Test
     void shouldTranslateMalformedBodiesAndParameterConversionFailures() throws Exception {
-        try (var context = context()) {
+        try (AnnotationConfigReactiveWebApplicationContext context = context()) {
             WebTestClient client = WebTestClient.bindToApplicationContext(context).build();
             byte[] malformed = client.post().uri("/body").contentType(MediaType.APPLICATION_JSON).bodyValue("{")
                     .exchange().expectStatus().isBadRequest().expectBody().returnResult().getResponseBody();
@@ -65,7 +74,7 @@ class WebFluxExceptionHttpTest {
 
     @Test
     void shouldPreserveProtocolStatusesAndHeaders() throws Exception {
-        try (var context = context()) {
+        try (AnnotationConfigReactiveWebApplicationContext context = context()) {
             WebTestClient client = WebTestClient.bindToApplicationContext(context).build();
             byte[] method = client.get().uri("/body").exchange().expectStatus().isEqualTo(405)
                     .expectHeader().valueEquals(HttpHeaders.ALLOW, "POST").expectBody().returnResult().getResponseBody();
@@ -86,7 +95,7 @@ class WebFluxExceptionHttpTest {
 
     @Test
     void shouldDistinguishInvalidInputsFromInvalidReturnValues() throws Exception {
-        try (var context = context()) {
+        try (AnnotationConfigReactiveWebApplicationContext context = context()) {
             WebTestClient client = WebTestClient.bindToApplicationContext(context).build();
             byte[] body = client.post().uri("/body").contentType(MediaType.APPLICATION_JSON).bodyValue("{\"name\":\"\"}")
                     .exchange().expectStatus().isBadRequest().expectBody().returnResult().getResponseBody();
@@ -114,10 +123,11 @@ class WebFluxExceptionHttpTest {
     }
 
     private static void assertFailure(byte[] body, String code, String message) throws Exception {
-        var json = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body);
+        JsonNode json = new ObjectMapper().readTree(body);
         assertEquals(code, json.get("code").asText());
         assertEquals(message, json.get("message").asText());
         assertTrue(json.get("data").isNull());
+        assertFalse(new String(body, java.nio.charset.StandardCharsets.UTF_8).contains("internal detail"));
     }
 
     @Configuration
@@ -160,6 +170,10 @@ class WebFluxExceptionHttpTest {
         public String invalidReturn() { return returns.value(); }
         @GetMapping("/business")
         public String business() { throw new TestBusinessException(); }
+        @GetMapping("/technical")
+        public String technical() {
+            throw new TechException(RequestError.REQUEST_INVALID, "internal detail") {};
+        }
         @GetMapping("/framework")
         public String framework() { throw new FrameworkException(RequestError.REQUEST_INVALID, "internal detail"); }
         @GetMapping("/unexpected")
@@ -187,17 +201,20 @@ class WebFluxExceptionHttpTest {
         public String value() { return null; }
     }
 
-    enum TestBusinessError implements Error {
+    enum TestBusinessError implements BizError {
         REJECTED;
 
         @Override
-        public String getErrorCode() { return "300001"; }
+        public ErrorCodePrefix getPrefix() { return new ErrorCodePrefix(ErrorCodeNamespace.SERVICE, 0); }
 
         @Override
-        public String getErrorMessage() { return "业务拒绝"; }
+        public int getLocalCode() { return 1; }
+
+        @Override
+        public String getMessage() { return "业务拒绝"; }
     }
 
-    static final class TestBusinessException extends BaseException {
+    static final class TestBusinessException extends BizException {
         private TestBusinessException() { super(TestBusinessError.REJECTED); }
     }
 }

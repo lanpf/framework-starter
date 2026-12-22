@@ -11,6 +11,7 @@ import java.time.Clock;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -30,11 +31,27 @@ import org.springframework.retry.support.RetryTemplate;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 @Configuration(proxyBeanMethods = false)
-@Import(IntegrationEventOutboxEnvelopeAutoConfiguration.class)
+@Import({IntegrationEventOutboxEnvelopeAutoConfiguration.class, OutboxMetricsConfiguration.class})
 @ConditionalOnProperty(prefix = "framework.outbox.integration-event", name = "mode", havingValue = "reliable")
 public class ReliableIntegrationEventOutboxAutoConfiguration {
     public static final String TASK_EXECUTOR_BEAN_NAME = "integrationEventOutboxTaskExecutor";
     public static final String RETRY_OPERATIONS_BEAN_NAME = "integrationEventOutboxRetryOperations";
+
+    private final IntegrationEventOutboxProperties.Recovery recovery;
+
+    public ReliableIntegrationEventOutboxAutoConfiguration() {
+        this(new IntegrationEventOutboxProperties());
+    }
+
+    @Autowired
+    public ReliableIntegrationEventOutboxAutoConfiguration(IntegrationEventOutboxProperties properties) {
+        this.recovery = properties.getRecovery();
+    }
+
+    @Bean
+    OutboxMonitor outboxMonitor(ObjectProvider<OutboxMonitor.Sink> sinks) {
+        return new OutboxMonitor(sinks.getIfAvailable());
+    }
 
     @Bean(name = TASK_EXECUTOR_BEAN_NAME)
     @ConditionalOnMissingBean(name = TASK_EXECUTOR_BEAN_NAME)
@@ -98,7 +115,7 @@ public class ReliableIntegrationEventOutboxAutoConfiguration {
             ApplicationEventPublisher eventPublisher,
             ObjectProvider<Clock> clockProvider
     ) {
-        return new ReliableIntegrationEventOutbox(repository, mapper, eventPublisher, resolveClock(clockProvider));
+        return new ReliableIntegrationEventOutbox(repository, mapper, eventPublisher, resolveClock(clockProvider), recovery);
     }
 
     @Bean
@@ -113,7 +130,8 @@ public class ReliableIntegrationEventOutboxAutoConfiguration {
                 repository,
                 payloadConverter,
                 integrationEventPublisher,
-                resolveClock(clockProvider)
+                resolveClock(clockProvider),
+                recovery
         );
     }
 

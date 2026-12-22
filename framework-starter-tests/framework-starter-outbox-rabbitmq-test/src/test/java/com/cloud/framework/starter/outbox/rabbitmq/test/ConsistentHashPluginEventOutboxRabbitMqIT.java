@@ -64,7 +64,7 @@ class ConsistentHashPluginEventOutboxRabbitMqIT {
 
     @Container
     private static final RabbitMQContainer RABBITMQ = new RabbitMQContainer(
-            DockerImageName.parse("rabbitmq:4.2.8-management")
+            DockerImageName.parse(System.getProperty("test.rabbitmq.image"))
     ).withCopyFileToContainer(
             MountableFile.forClasspathResource("rabbitmq/enabled_plugins"),
             "/etc/rabbitmq/enabled_plugins"
@@ -94,7 +94,9 @@ class ConsistentHashPluginEventOutboxRabbitMqIT {
         awaitFourQueuesWithTwoConsumers(firstContext);
 
         IntegrationEventOutbox outbox = firstContext.getBean(IntegrationEventOutbox.class);
-        outbox.appendAll(events());
+        for (int keyIndex = 0; keyIndex < PARTITION_KEY_COUNT; keyIndex++) {
+            outbox.appendAll(events(keyIndex));
+        }
 
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
                 assertThat(CONSUMPTION_PROBE.invocationCount()).isEqualTo(EVENT_COUNT)
@@ -162,20 +164,17 @@ class ConsistentHashPluginEventOutboxRabbitMqIT {
         });
     }
 
-    private List<TestIntegrationEvent> events() {
+    private List<TestIntegrationEvent> events(int keyIndex) {
         Instant occurredAt = Instant.now();
-        List<TestIntegrationEvent> events = new ArrayList<>(EVENT_COUNT);
+        List<TestIntegrationEvent> events = new ArrayList<>(EVENTS_PER_PARTITION_KEY);
         for (int sequence = 0; sequence < EVENTS_PER_PARTITION_KEY; sequence++) {
-            for (int keyIndex = 0; keyIndex < PARTITION_KEY_COUNT; keyIndex++) {
-                String partitionKey = partitionKey(keyIndex);
-                events.add(new TestIntegrationEvent(
-                        "event-" + keyIndex + "-" + sequence,
-                        occurredAt,
-                        DESTINATION,
-                        partitionKey,
-                        sequence
-                ));
-            }
+            events.add(new TestIntegrationEvent(
+                    "event-" + keyIndex + "-" + sequence,
+                    occurredAt,
+                    DESTINATION,
+                    partitionKey(keyIndex),
+                    sequence
+            ));
         }
         return events;
     }

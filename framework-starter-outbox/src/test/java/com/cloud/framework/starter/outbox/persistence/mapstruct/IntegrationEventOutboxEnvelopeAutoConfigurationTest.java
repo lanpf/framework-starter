@@ -1,6 +1,11 @@
 package com.cloud.framework.starter.outbox.persistence.mapstruct;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.cloud.framework.kernel.error.FrameworkException;
+import com.cloud.framework.starter.outbox.error.OutboxError;
+import com.cloud.framework.starter.outbox.persistence.HistoricalEventReader;
 import com.cloud.framework.message.integration.IntegrationEvent;
 import com.cloud.framework.starter.outbox.persistence.IntegrationEventOutboxEnvelope;
 import com.cloud.framework.starter.outbox.persistence.IntegrationEventOutboxEnvelopeAutoConfiguration;
@@ -23,7 +28,7 @@ class IntegrationEventOutboxEnvelopeAutoConfigurationTest {
             .withBean(ObjectMapper.class, () -> new ObjectMapper().findAndRegisterModules());
 
     @Test
-    void injectsThePayloadConverterIntoTheMapStructMapper() {
+    void shouldInjectThePayloadConverterIntoTheMapStructMapper() {
         IntegrationEvent event = new TestIntegrationEvent(
                 "event-1",
                 "TestEvent",
@@ -62,6 +67,38 @@ class IntegrationEventOutboxEnvelopeAutoConfigurationTest {
                 assertThat(restoredEvent.getAggregateId()).isEqualTo("aggregate-1");
             });
         });
+    }
+
+    @Test
+    void shouldRejectUnknownClassesNonEventsAndMalformedPayloads() {
+        IntegrationEventOutboxPayloadConverter converter = new IntegrationEventOutboxPayloadConverter(new ObjectMapper());
+        for (String type : new String[] {"missing.Event", "java.lang.String", TestIntegrationEvent.class.getName()}) {
+            IntegrationEventOutboxEnvelope history = new IntegrationEventOutboxEnvelope("id", "type", type, "id", 0,
+                    "aggregate", "owner", NOW, "private-test-marker", OutboxStatus.PENDING, 0, null, null, null, NOW, NOW);
+            assertThatThrownBy(() -> converter.deserialize(history))
+                    .isInstanceOf(FrameworkException.class)
+                    .hasFieldOrPropertyWithValue("errorCode", OutboxError.DESERIALIZATION_FAILED.errorCode())
+                    .hasMessageNotContaining("private-test-marker");
+        }
+    }
+
+    @Test
+    void shouldRejectAmbiguousHistoricalReaderRegistration() {
+        contextRunner.withBean("one", HistoricalEventReader.class, LegacyReader::new)
+                .withBean("two", HistoricalEventReader.class, LegacyReader::new)
+                .run(context -> assertThat(context.getStartupFailure()).hasStackTraceContaining("Duplicate historical event reader"));
+    }
+
+    private static class LegacyReader implements HistoricalEventReader {
+        @Override
+        public String eventClassName() {
+            return "legacy.Event";
+        }
+
+        @Override
+        public IntegrationEvent read(String payload) {
+            throw new AssertionError("No parsing at startup");
+        }
     }
 
     @Getter

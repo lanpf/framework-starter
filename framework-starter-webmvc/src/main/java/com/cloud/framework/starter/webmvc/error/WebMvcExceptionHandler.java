@@ -3,9 +3,10 @@ package com.cloud.framework.starter.webmvc.error;
 import com.cloud.framework.core.request.RequestError;
 import com.cloud.framework.core.response.Result;
 import com.cloud.framework.kernel.error.BaseError;
-import com.cloud.framework.kernel.error.BaseException;
+import com.cloud.framework.kernel.error.BizException;
 import com.cloud.framework.kernel.error.FrameworkError;
 import com.cloud.framework.kernel.error.FrameworkException;
+import com.cloud.framework.kernel.error.TechException;
 import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.ElementKind;
 import jakarta.validation.Path;
@@ -34,7 +35,9 @@ public class WebMvcExceptionHandler {
                 || exception instanceof ConstraintViolationException constraintValidation && constraintValidation.getConstraintViolations().stream()
                     .anyMatch(violation -> {
                         for (Path.Node node : violation.getPropertyPath()) {
-                            if (node.getKind() == ElementKind.RETURN_VALUE) { return true; }
+                            if (node.getKind() == ElementKind.RETURN_VALUE) {
+                                return true;
+                            }
                         }
                         return false;
                     });
@@ -60,19 +63,20 @@ public class WebMvcExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Result<Void>> failure(Exception exception) {
-        if (exception instanceof FrameworkException framework) {
-            log.error("Framework controller exception.", exception);
-            return ResponseEntity.internalServerError().body(
-                    Result.failure(framework.getErrorCode(), framework.getError().errorMessage()));
+        if (exception instanceof TechException technical) {
+            log.warn("Controller technical failure. code={} type={}",
+                    technical.getErrorCode(), technical.getClass().getName());
+            return ResponseEntity.internalServerError().body(Result.failure(technical));
         }
-        if (exception instanceof BaseException base) {
-            return ResponseEntity.ok(Result.failure(base));
+        if (exception instanceof BizException business) {
+            return ResponseEntity.ok(Result.failure(business));
         }
         // Several Servlet protocol exceptions implement ErrorResponse directly rather than extending ErrorResponseException.
         if (exception instanceof ErrorResponse) {
             return httpFailure(exception);
         }
-        log.error("Unhandled controller exception.", exception);
+        log.error("Unhandled controller failure. code={} type={}",
+                FrameworkError.INTERNAL_ERROR.getErrorCode(), exception.getClass().getName());
         return ResponseEntity.internalServerError().body(Result.failure(FrameworkError.INTERNAL_ERROR));
     }
 }

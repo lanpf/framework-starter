@@ -1,124 +1,138 @@
 package com.cloud.framework.starter.outbox.reliable;
 
+import com.cloud.framework.kernel.validation.Require;
 import com.cloud.framework.starter.outbox.IntegrationEventOutboxProperties;
 import com.cloud.framework.starter.outbox.persistence.IntegrationEventOutboxEnvelopePersistenceRepository;
+import com.cloud.framework.starter.outbox.persistence.OutboxClaim;
+import com.cloud.framework.starter.outbox.persistence.OutboxClaimRepository;
+import com.cloud.framework.starter.outbox.persistence.OutboxFailure;
 import com.cloud.framework.starter.outbox.persistence.OutboxStatus;
+import com.cloud.framework.starter.outbox.reliable.OutboxMonitor.Outcome;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.validation.annotation.Validated;
 
-@Slf4j
 @Validated
-@RequiredArgsConstructor
 public class IntegrationEventOutboxFallbackPublisher {
-    private static final int MAX_ERROR_LENGTH = 1024;
+    private OutboxMonitor monitor = new OutboxMonitor(null);
 
-    private final IntegrationEventOutboxEnvelopePersistenceRepository repository;
-    private final IntegrationEventOutboxPublisher outboxPublisher;
+    @Autowired(required = false)
+    void setMonitor(OutboxMonitor monitor) {
+        this.monitor = monitor;
+    }
+
+    private final OutboxClaimRepository repository;
+    private final IntegrationEventOutboxPublisher publisher;
     private final Clock clock;
-    private final IntegrationEventOutboxProperties properties;
+    private final IntegrationEventOutboxProperties.Recovery recovery;
+    private final LongSupplier nanoTime;
 
-    public void publish(
-            @NotNull @Positive Integer batchSize,
-            @NotNull @Positive Integer maxRetryCount
-    ) {
-        recoverExpiredPublishingBatches(batchSize, maxRetryCount);
-        List<String> batchIds =
-                repository.findBatchIdsByStatusAndRetryCountLessThan(
-                        OutboxStatus.PENDING,
-                        maxRetryCount,
-                        batchSize
-                );
-        int publishedCount = 0;
-        int failedCount = 0;
-        int skippedCount = 0;
-        for (String batchId : batchIds) {
-            PublishAttempt attempt = publishOne(batchId, maxRetryCount);
-            switch (attempt) {
-                case PUBLISHED -> publishedCount++;
-                case FAILED -> failedCount++;
-                case SKIPPED -> skippedCount++;
+    public IntegrationEventOutboxFallbackPublisher(IntegrationEventOutboxEnvelopePersistenceRepository repository,
+            IntegrationEventOutboxPublisher publisher, Clock clock, IntegrationEventOutboxProperties properties) {
+        this(repository, publisher, clock, properties, System::nanoTime);
+    }
+
+    IntegrationEventOutboxFallbackPublisher(IntegrationEventOutboxEnvelopePersistenceRepository repository,
+            IntegrationEventOutboxPublisher publisher, Clock clock, IntegrationEventOutboxProperties properties,
+            LongSupplier nanoTime) {
+        this.repository = OutboxClaimRepository.require(repository);
+        this.publisher = publisher;
+        this.clock = clock;
+        this.recovery = properties.getRecovery();
+        this.nanoTime = nanoTime;
+    }
+
+    public void publish(@NotNull @Positive Integer batchSize, @NotNull @Positive Integer maxRetryCount) {
+        Require.positive(batchSize, "Outbox recovery batch size must be positive.");
+        Require.positive(maxRetryCount, "Outbox recovery retry limit must be positive.");
+        Require.state(!TransactionSynchronizationManager.isActualTransactionActive(),
+                "Outbox recovery must run outside the caller transaction.");
+        int limit = Math.min(batchSize, recovery.getMaxBatchSize());
+        long start = nanoTime.getAsLong();
+        long budget = TimeUnit.MILLISECONDS.toNanos(recovery.getMaxRunMillis());
+        OutboxMonitor.Scan scan = new OutboxMonitor.Scan(limit);
+        try {
+            scan(limit, maxRetryCount, budget, start, scan);
+        } catch (RuntimeException failure) {
+            scan.failed++;
+            monitor.record(Outcome.SCAN_FAILED);
+            throw failure;
+        } finally {
+            long elapsed = nanoTime.getAsLong() - start;
+            if (elapsed >= budget) {
+                scan.limited = true;
+                monitor.record(Outcome.SCAN_TIMEOUT);
+            }
+            monitor.scan(repository, clock, elapsed, scan);
+        }
+    }
+
+    private void scan(int limit, int maxRetryCount, long budget, long start, OutboxMonitor.Scan scan) {
+        Instant cutoff = clock.instant().minusMillis(recovery.getPublishingTimeout());
+        LongSupplier remaining = () -> budget - (nanoTime.getAsLong() - start);
+        long reserve = TimeUnit.MILLISECONDS.toNanos(recovery.getSendReserveMillis());
+        List<OutboxClaim> expired = repository.findExpiredClaims(cutoff, limit);
+        for (OutboxClaim claim : expired) {
+            if (nanoTime.getAsLong() - start >= budget) {
+                break;
+            }
+            scan.processed++;
+            try {
+                if (!repository.fail(claim, clock.instant(), OutboxFailure.LEASE_EXPIRED, maxRetryCount)) {
+                    monitor.record(Outcome.CLAIM_LOST);
+                } else if (OutboxFailure.LEASE_EXPIRED.nextStatus(claim, maxRetryCount) == OutboxStatus.FAILED) {
+                    monitor.record(Outcome.LEASE_EXHAUSTED);
+                } else {
+                    monitor.record(Outcome.LEASE_RECOVERED);
+                }
+            } catch (RuntimeException failure) {
+                scan.failed++;
+                monitor.record(Outcome.UPDATE_FAILED);
             }
         }
-        log.info(
-                "Integration event outbox fallback finished. scanned={}, published={}, failed={}, skipped={}",
-                batchIds.size(),
-                publishedCount,
-                failedCount,
-                skippedCount
-        );
-    }
-
-    private void recoverExpiredPublishingBatches(Integer batchSize, Integer maxRetryCount) {
-        Instant pendingAt = clock.instant();
-        Instant publishingBefore = pendingAt.minus(Duration.ofMillis(properties.getRecovery().getPublishingTimeout()));
-        List<String> batchIds = repository.findBatchIdsByStatusAndUpdatedBeforeAndRetryCountLessThan(
-                OutboxStatus.PUBLISHING,
-                publishingBefore,
-                maxRetryCount,
-                batchSize
-        );
-        int recoveredCount = 0;
-        for (String batchId : batchIds) {
-            Integer restoredCount = repository.restoreExpiredPublishingByBatchId(batchId, publishingBefore, pendingAt);
-            if (restoredCount != null && restoredCount > 0) {
-                recoveredCount++;
+        if (remaining.getAsLong() > reserve) {
+            // Include pending batches left above a newly lowered retry limit.
+            List<String> pending = repository.findBatchIdsByStatusAndRetryCountLessThan(
+                    OutboxStatus.PENDING, Integer.MAX_VALUE, limit);
+            for (String batchId : pending) {
+                if (remaining.getAsLong() <= reserve) {
+                    scan.limited = true;
+                    break;
+                }
+                scan.processed++;
+                try {
+                    if (publisher.publishForRecovery(batchId, maxRetryCount, remaining)) {
+                        scan.published++;
+                    }
+                } catch (RuntimeException failure) {
+                    scan.failed++;
+                    monitor.record(Outcome.RECOVERY_FAILED);
+                }
             }
+        } else {
+            scan.limited = true;
         }
-        if (recoveredCount > 0) {
-            log.info("Integration event outbox publishing lease recovered. recovered={}", recoveredCount);
+        if (remaining.getAsLong() > 0) {
+            checkExcludedBatches(scan);
         }
     }
 
-    private PublishAttempt publishOne(String batchId, Integer maxRetryCount) {
-        Instant failedAt = clock.instant();
+    private void checkExcludedBatches(OutboxMonitor.Scan scan) {
         try {
-            return outboxPublisher.publish(batchId) ? PublishAttempt.PUBLISHED : PublishAttempt.SKIPPED;
-        } catch (Exception ex) {
-            String lastError = truncateError(ex.getMessage());
-            markPublishFailed(batchId, failedAt, lastError, maxRetryCount);
-            log.warn(
-                    "Integration event outbox fallback publish failed. batchId={}",
-                    batchId,
-                    ex
-            );
-            return PublishAttempt.FAILED;
+            if (repository.hasInconsistentBatches()) {
+                scan.failed++;
+                monitor.record(Outcome.INCONSISTENT_BATCH);
+            }
+        } catch (RuntimeException unavailable) {
+            // Diagnostics must never undo an independent recovery or hide a scan failure.
+            monitor.record(Outcome.METRICS_FAILED);
         }
-    }
-
-    private void markPublishFailed(
-            String batchId,
-            Instant failedAt,
-            String lastError,
-            Integer maxRetryCount
-    ) {
-        try {
-            repository.markPublishFailedByBatchId(batchId, failedAt, lastError, maxRetryCount);
-        } catch (Exception ex) {
-            log.error(
-                    "Integration event outbox fallback mark failed state failed. batchId={}",
-                    batchId,
-                    ex
-            );
-        }
-    }
-
-    private String truncateError(String message) {
-        if (message == null || message.length() <= MAX_ERROR_LENGTH) {
-            return message;
-        }
-        return message.substring(0, MAX_ERROR_LENGTH);
-    }
-
-    private enum PublishAttempt {
-        PUBLISHED,
-        FAILED,
-        SKIPPED
     }
 }

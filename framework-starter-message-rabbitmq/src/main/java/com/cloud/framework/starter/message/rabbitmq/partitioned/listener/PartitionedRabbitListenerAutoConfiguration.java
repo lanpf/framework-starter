@@ -4,6 +4,7 @@ import com.cloud.framework.message.support.MessageConverterNames;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.PartitionedRabbitAutoConfiguration;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.PartitionedRabbitProperties;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.PartitionedRabbitTopologyRegistry;
+import com.cloud.framework.starter.message.rabbitmq.reliability.RabbitMonitor;
 import com.cloud.framework.starter.message.rabbitmq.topology.RabbitTopologyInitializer;
 import org.springframework.amqp.rabbit.config.AbstractRabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.config.ContainerCustomizer;
@@ -94,15 +95,17 @@ public class PartitionedRabbitListenerAutoConfiguration {
                 ConnectionFactory connectionFactory,
                 SimpleRabbitListenerContainerFactoryConfigurer configurer,
                 PartitionedRabbitProperties properties,
-                ObjectProvider<ContainerCustomizer<SimpleMessageListenerContainer>> simpleContainerCustomizer
+                ObjectProvider<ContainerCustomizer<SimpleMessageListenerContainer>> simpleContainerCustomizer,
+                ObjectProvider<RabbitMonitor> monitors
         ) {
             SimpleRabbitListenerContainerFactory factory = new SimpleRabbitListenerContainerFactory();
             configurer.configure(factory, connectionFactory);
-            simpleContainerCustomizer.ifUnique(customizer -> factory.setContainerCustomizer(container -> {
-                customizer.configure(container);
+            monitors.ifUnique(monitor -> monitor.observeListener(factory));
+            factory.setContainerCustomizer(container -> {
+                simpleContainerCustomizer.ifUnique(customizer -> customizer.configure(container));
                 configureSimplePartitionedContainer(container, properties);
                 configureFailureHandling(container, properties);
-            }));
+            });
             configureSimplePartitionedFactory(factory, properties);
             configureFailureHandling(factory, properties);
             return factory;
@@ -138,15 +141,17 @@ public class PartitionedRabbitListenerAutoConfiguration {
                 ConnectionFactory connectionFactory,
                 DirectRabbitListenerContainerFactoryConfigurer configurer,
                 PartitionedRabbitProperties properties,
-                ObjectProvider<ContainerCustomizer<DirectMessageListenerContainer>> directContainerCustomizer
+                ObjectProvider<ContainerCustomizer<DirectMessageListenerContainer>> directContainerCustomizer,
+                ObjectProvider<RabbitMonitor> monitors
         ) {
             DirectRabbitListenerContainerFactory factory = new DirectRabbitListenerContainerFactory();
             configurer.configure(factory, connectionFactory);
-            directContainerCustomizer.ifUnique(customizer -> factory.setContainerCustomizer(container -> {
-                customizer.configure(container);
+            monitors.ifUnique(monitor -> monitor.observeListener(factory));
+            factory.setContainerCustomizer(container -> {
+                directContainerCustomizer.ifUnique(customizer -> customizer.configure(container));
                 configureDirectPartitionedContainer(container, properties);
                 configureFailureHandling(container, properties);
-            }));
+            });
             configureDirectPartitionedFactory(factory, properties);
             configureFailureHandling(factory, properties);
             return factory;

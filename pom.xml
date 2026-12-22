@@ -6,13 +6,14 @@
 
     <groupId>com.cloud</groupId>
     <artifactId>framework-starter</artifactId>
-    <version>0.5.0-SNAPSHOT</version>
+    <version>0.6.0-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>framework-starter</name>
     <description>Spring Boot starters for common capabilities</description>
 
     <modules>
+        <module>framework-starter-audit-actuator</module>
         <module>framework-starter-bom</module>
         <module>framework-starter-autoconfigure</module>
         <module>framework-starter-id-cosid</module>
@@ -21,7 +22,6 @@
         <module>framework-starter-message</module>
         <module>framework-starter-message-rabbitmq</module>
         <module>framework-starter-outbox</module>
-        <module>framework-starter-tests</module>
         <module>framework-starter-persistence-jpa</module>
         <module>framework-starter-persistence-mybatisplus</module>
         <module>framework-starter-scheduler-xxljob</module>
@@ -30,13 +30,22 @@
         <module>framework-starter-dependencies</module>
     </modules>
 
+    <profiles>
+        <profile>
+            <id>integration-tests</id>
+            <modules>
+                <module>framework-starter-tests</module>
+            </modules>
+        </profile>
+    </profiles>
+
     <properties>
         <java.version>17</java.version>
         <maven.compiler.release>${java.version}</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 
-        <framework.version>0.5.0-SNAPSHOT</framework.version>
+        <framework.version>${project.version}</framework.version>
     </properties>
 
     <dependencyManagement>
@@ -51,24 +60,25 @@
             <dependency>
                 <groupId>com.cloud</groupId>
                 <artifactId>framework-starter-dependencies</artifactId>
-                <version>${framework.version}</version>
+                <version>${project.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
         </dependencies>
     </dependencyManagement>
 
-    <dependencies>
-        <dependency>
-            <groupId>org.projectlombok</groupId>
-            <artifactId>lombok</artifactId>
-            <scope>provided</scope>
-        </dependency>
-    </dependencies>
-
     <build>
         <pluginManagement>
             <plugins>
+                <plugin>
+                    <groupId>org.codehaus.mojo</groupId>
+                    <artifactId>versions-maven-plugin</artifactId>
+                    <version>2.26.0</version>
+                    <configuration>
+                        <!-- The two standalone BOMs do not inherit this parent. -->
+                        <processAllModules>true</processAllModules>
+                    </configuration>
+                </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-compiler-plugin</artifactId>

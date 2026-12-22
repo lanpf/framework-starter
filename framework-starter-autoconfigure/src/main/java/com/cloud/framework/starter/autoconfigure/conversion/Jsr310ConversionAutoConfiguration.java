@@ -11,8 +11,12 @@ import org.springframework.data.convert.Jsr310Converters;
 @AutoConfiguration
 @ConditionalOnClass({ConverterRegistry.class, Jsr310Converters.class})
 public class Jsr310ConversionAutoConfiguration {
-    @Bean
     public BeanPostProcessor jsr310ConverterRegistryPostProcessor() {
+        return createPostProcessor();
+    }
+
+    @Bean(name = "jsr310ConverterRegistryPostProcessor")
+    static BeanPostProcessor createPostProcessor() {
         return new BeanPostProcessor() {
             @Override
             public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {

@@ -7,7 +7,6 @@
 - **DATA-API-COMPAT-001** **[REQUIRED][TOPIC]** — For public Java APIs, evaluate the binary-constructor compatibility impact before adding a record component.
 - **DATA-DOMAIN-RECORD-001** **[DEFAULT][TOPIC]** — Prefer records for domain IDs, value objects, effects, and immutable events when inheritance is unnecessary.
 - **DATA-DOMAIN-CLASS-001** **[REQUIRED][TOPIC]** — Use ordinary classes for aggregate roots, entities, mutable state, or complex behavior, following the Java type-selection rules.
-- **DATA-INTERFACES-001** **[REQUIRED][TOPIC]** — Use ordinary mutable classes for interfaces HTTP requests so JSON binding and Client, Channel, or Device header injection can populate them; they may extend the required Client context type but must not be used as Facade inputs.
 
 ## Application and persistence
 

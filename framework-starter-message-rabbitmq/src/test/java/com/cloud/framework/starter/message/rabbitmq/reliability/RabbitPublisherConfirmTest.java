@@ -23,7 +23,7 @@ import org.springframework.amqp.rabbit.core.RabbitTemplate;
 
 class RabbitPublisherConfirmTest {
     @Test
-    void preservesNativeSendingWhenReliabilityModeIsMissing() {
+    void shouldPreserveNativeSendingWhenReliabilityModeIsMissing() {
         RabbitMessageProperties properties = new RabbitMessageProperties();
         RabbitPublisherConfirm publisherConfirm = new RabbitPublisherConfirm(properties);
         AtomicBoolean nativeSenderCalled = new AtomicBoolean();
@@ -39,7 +39,7 @@ class RabbitPublisherConfirmTest {
     }
 
     @Test
-    void waitsForPublisherAck() {
+    void shouldWaitForPublisherAck() {
         RabbitPublisherConfirm publisherConfirm = new RabbitPublisherConfirm(confirmProperties());
 
         publisherConfirm.send(
@@ -51,21 +51,21 @@ class RabbitPublisherConfirmTest {
     }
 
     @Test
-    void rejectsPublisherNack() {
+    void shouldRejectPublisherNack() {
         RabbitPublisherConfirm publisherConfirm = new RabbitPublisherConfirm(confirmProperties());
 
         assertThatThrownBy(() -> publisherConfirm.send(
                 () -> {
                 },
                 correlationData -> correlationData.getFuture()
-                        .complete(new CorrelationData.Confirm(false, "nack"))
+                        .complete(new CorrelationData.Confirm(false, "private broker reason"))
         )).isInstanceOf(FrameworkException.class)
                 .hasFieldOrPropertyWithValue("errorCode", MessageError.PUBLISHER_CONFIRM_FAILED.errorCode())
-                .hasMessageContaining("nack");
+                .hasMessageContaining("nack").hasMessageNotContaining("private broker reason");
     }
 
     @Test
-    void rejectsReturnedMessage() {
+    void shouldRejectReturnedMessage() {
         RabbitPublisherConfirm publisherConfirm = new RabbitPublisherConfirm(confirmProperties());
 
         assertThatThrownBy(() -> publisherConfirm.send(
@@ -83,11 +83,11 @@ class RabbitPublisherConfirmTest {
                 }
         )).isInstanceOf(FrameworkException.class)
                 .hasFieldOrPropertyWithValue("errorCode", MessageError.MESSAGE_RETURNED.errorCode())
-                .hasMessageContaining("NO_ROUTE");
+                .hasMessageContaining("replyCode=312").hasMessageNotContaining("NO_ROUTE");
     }
 
     @Test
-    void rejectsPublisherConfirmTimeout() {
+    void shouldRejectPublisherConfirmTimeout() {
         RabbitMessageProperties properties = confirmProperties();
         properties.getProducer().setConfirmTimeout(Duration.ofMillis(1));
         RabbitPublisherConfirm publisherConfirm = new RabbitPublisherConfirm(properties);
@@ -103,7 +103,7 @@ class RabbitPublisherConfirmTest {
     }
 
     @Test
-    void waitsForAllBatchPublisherAcks() {
+    void shouldWaitForAllBatchPublisherAcks() {
         RabbitPublisherConfirm publisherConfirm = new RabbitPublisherConfirm(confirmProperties());
         RabbitTemplate rabbitTemplate = scopedRabbitTemplate();
 
@@ -115,7 +115,7 @@ class RabbitPublisherConfirmTest {
     }
 
     @Test
-    void rejectsBatchWhenReliabilityModeIsMissingBeforeOpeningChannelScope() {
+    void shouldRejectBatchWhenReliabilityModeIsMissingBeforeOpeningChannelScope() {
         RabbitPublisherConfirm publisherConfirm = new RabbitPublisherConfirm(new RabbitMessageProperties());
         RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
 
@@ -127,16 +127,16 @@ class RabbitPublisherConfirmTest {
     }
 
     @Test
-    void rejectsBatchWhenAnyPublisherConfirmIsNack() {
+    void shouldRejectBatchWhenAnyPublisherConfirmIsNack() {
         RabbitPublisherConfirm publisherConfirm = new RabbitPublisherConfirm(confirmProperties());
         RabbitTemplate rabbitTemplate = scopedRabbitTemplate();
 
         assertThatThrownBy(() -> publisherConfirm.sendBatch(
                 rabbitTemplate,
-                operations -> List.of(confirmed(true, null), confirmed(false, "nack"))
+                operations -> List.of(confirmed(true, null), confirmed(false, "private broker reason"))
         )).isInstanceOf(FrameworkException.class)
                 .hasFieldOrPropertyWithValue("errorCode", MessageError.PUBLISHER_CONFIRM_FAILED.errorCode())
-                .hasMessageContaining("nack");
+                .hasMessageContaining("nack").hasMessageNotContaining("private broker reason");
     }
 
     @Test

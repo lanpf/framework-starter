@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 
 class PartitionedRabbitTemplateContractTest {
     @Test
-    void nativeRabbitTemplateOwnsTheGenericPartitionedContract() {
+    void shouldExposeTheGenericPartitionedContract() {
         assertThat(PartitionedOperations.class).isAssignableFrom(PartitionedRabbitTemplate.class);
     }
 }

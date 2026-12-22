@@ -1,8 +1,13 @@
 package com.cloud.framework.starter.message.rabbitmq;
 
+import com.cloud.framework.starter.message.rabbitmq.delayed.DelayedRabbitAutoConfiguration;
+import com.cloud.framework.starter.message.rabbitmq.delayed.DelayedRabbitProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Duration;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.support.converter.MessageConverter;
@@ -26,14 +31,33 @@ class RabbitMessageAutoConfigurationTest {
         });
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"producer.confirm-timeout", "delayed.tick-duration"})
+    void shouldRejectDurationsBelowOneMillisecondDuringBinding(String property) {
+        for (String value : new String[]{"-1ms", "0ms", "999999ns"}) {
+            this.contextRunner
+                    .withConfiguration(AutoConfigurations.of(DelayedRabbitAutoConfiguration.class))
+                    .withPropertyValues("framework.rabbitmq." + property + "=" + value)
+                    .run(context -> {
+                        assertThat(context).hasFailed();
+                        assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class)
+                                .hasStackTraceContaining("must be at least one millisecond");
+                    });
+        }
+    }
+
     @Test
-    void shouldRejectNonPositivePublisherConfirmTimeout() {
+    void shouldBindOneMillisecondAtBothLowerBounds() {
         this.contextRunner
-                .withPropertyValues("framework.rabbitmq.producer.confirm-timeout=0s")
+                .withConfiguration(AutoConfigurations.of(DelayedRabbitAutoConfiguration.class))
+                .withPropertyValues("framework.rabbitmq.producer.confirm-timeout=1ms",
+                        "framework.rabbitmq.delayed.tick-duration=1ms")
                 .run(context -> {
-                    assertThat(context).hasFailed();
-                    assertThat(context.getStartupFailure())
-                            .hasRootCauseInstanceOf(BindValidationException.class);
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean(RabbitMessageProperties.class).getProducer().getConfirmTimeout())
+                            .isEqualTo(Duration.ofMillis(1));
+                    assertThat(context.getBean(DelayedRabbitProperties.class).getTickDuration())
+                            .isEqualTo(Duration.ofMillis(1));
                 });
     }
 

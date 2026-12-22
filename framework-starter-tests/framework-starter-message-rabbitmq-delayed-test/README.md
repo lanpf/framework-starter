@@ -8,14 +8,14 @@
 - Maven 3.9 或更高版本。
 - 可用的 Docker 运行环境。
 
-测试由 Testcontainers 创建并销毁 `rabbitmq:4.2.8-management`。
+Testcontainers 负责创建和销毁由[测试父 POM](../pom.xml) 中 `test.rabbitmq.image` 指定的 RabbitMQ management 容器。
 
 ## 自动执行
 
 在 `framework-starter` 根目录执行：
 
 ```bash
-mvn verify -pl :framework-starter-message-rabbitmq-delayed-test -am
+mvn -Pintegration-tests verify -pl :framework-starter-message-rabbitmq-delayed-test -am
 ```
 
 预期结果：

@@ -27,7 +27,7 @@ src/test/
 - Docker Desktop、OrbStack 或其他兼容 Docker API 的容器运行环境。
 - Docker daemon 已启动，当前用户能够执行 `docker info`。
 
-测试使用 Testcontainers 创建并销毁 `rabbitmq:4.2.8-management`，不要求本机安装 RabbitMQ。测试通过 RabbitMQ 内置 incoming message interceptor 生成毫秒级 `timestamp_in_ms`：
+Testcontainers 负责创建和销毁由[测试父 POM](../../pom.xml) 中 `test.rabbitmq.image` 指定的 RabbitMQ management 容器，不要求本机安装 RabbitMQ。测试通过 RabbitMQ 内置 incoming message interceptor 生成毫秒级 `timestamp_in_ms`：
 
 ```properties
 message_interceptors.incoming.set_header_timestamp.overwrite = true
@@ -38,7 +38,7 @@ message_interceptors.incoming.set_header_timestamp.overwrite = true
 在 `framework-starter` 根目录执行：
 
 ```bash
-mvn verify -pl :framework-starter-message-rabbitmq-delayed-test -am
+mvn -Pintegration-tests verify -pl :framework-starter-message-rabbitmq-delayed-test -am
 ```
 
 其中：
@@ -132,7 +132,7 @@ delayed.level.x.2
 测试停在第一个断点时执行：
 
 ```bash
-docker ps --filter ancestor=rabbitmq:4.2.8-management
+docker ps --format '{{.Image}} {{.Names}}' | grep '^rabbitmq:'
 docker port <container-id> 15672/tcp
 ```
 

@@ -6,6 +6,7 @@
 - [Internal fallback contracts](#internal-fallback-contracts)
 - [External service calls](#external-service-calls)
 - [External Map boundaries](#external-map-boundaries)
+- [Deadlines and recovery](#deadlines-and-recovery)
 
 ## Internal service calls
 
@@ -31,6 +32,12 @@
 
 - **SERVICE-CALL-EXTERNAL-MAP-001** **[REQUIRED][TOPIC]** — Use a Map to model an external protocol only when it formally defines dynamic key/value content such as `additionalProperties`, metadata, labels, dynamic identifier keys, runtime-only fields, or uninterpreted extension forwarding.
 - **SERVICE-CALL-EXTERNAL-MAP-ADAPTER-001** **[REQUIRED][TOPIC]** — Use a Map only inside an infrastructure adapter when an SDK or low-level client accepts only a Map, or when form, multipart, or signing input cannot be encoded from a typed payload by the available client.
-- **SERVICE-CALL-FIXED-MODEL-001** **[REQUIRED][TOPIC]** — Use typed payloads for fixed field sets; never use Map merely to save type definitions, reuse a generic request, assemble a few fixed fields, or avoid a mapper.
+- **SERVICE-CALL-FIXED-MODEL-001** **[REQUIRED][TOPIC]** — Apply the typed protocol model rule to fixed fields. Reducing type definitions, reusing a generic request, assembling a few fields or avoiding a mapper does not justify a Map.
 - **SERVICE-CALL-MAP-CONFINEMENT-001** **[REQUIRED][TOPIC]** — When Map adaptation is necessary, confine construction and conversion to the matching infrastructure adapter; never expose it through ports or to application/domain.
 - **SERVICE-CALL-MAP-CONSTANT-001** **[REQUIRED][TOPIC]** — Use external-service-specific constants for fixed Map protocol keys and keep them in the corresponding infrastructure adapter.
+
+## Deadlines and recovery
+
+- **SERVICE-CALL-DEADLINE-001** **[REQUIRED][TOPIC]** — Define an end-to-end deadline covering connection, response and retry backoff. A verified shared client policy may supply the budget.
+- **SERVICE-CALL-RETRY-001** **[REQUIRED][TOPIC]** — Bound retries to explicitly retryable failures and the original deadline. Retried writes require natural idempotence or a stable idempotency key enforced by the callee.
+- **SERVICE-CALL-UNKNOWN-OUTCOME-001** **[REQUIRED][TOPIC]** — After a dispatched write times out or disconnects, treat its outcome as unknown. Query by the original request identity, reconcile or recover manually before issuing a new operation.

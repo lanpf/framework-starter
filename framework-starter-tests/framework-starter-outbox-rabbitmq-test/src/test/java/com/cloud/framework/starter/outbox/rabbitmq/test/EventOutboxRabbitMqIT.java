@@ -4,12 +4,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import com.cloud.framework.message.integration.IntegrationEvent;
+import com.cloud.framework.message.integration.IntegrationEventMessageHeaders;
 import com.cloud.framework.message.integration.IntegrationEventOutbox;
 import com.cloud.framework.message.integration.IntegrationEventPublisher;
+import com.cloud.framework.message.support.MessageHeaders;
 import com.cloud.framework.starter.outbox.direct.DirectIntegrationEventOutbox;
 import com.cloud.framework.starter.outbox.publisher.PartitionedIntegrationEventPublisher;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.listener.PartitionedRabbitListener;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.support.PartitionedRabbitMessageSupport;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -26,9 +29,11 @@ import lombok.NoArgsConstructor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.QueueInformation;
 import org.springframework.amqp.rabbit.annotation.EnableRabbit;
 import org.springframework.amqp.rabbit.core.RabbitAdmin;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.SpringBootConfiguration;
@@ -46,12 +51,13 @@ import org.testcontainers.utility.DockerImageName;
 class EventOutboxRabbitMqIT {
 
     private static final String DESTINATION = "event-outbox-test";
+    private static final String OTHER_DESTINATION = "event-outbox-other";
     private static final Integer EVENT_COUNT = 20;
     private static final ConsumptionProbe CONSUMPTION_PROBE = new ConsumptionProbe();
 
     @Container
     private static final RabbitMQContainer RABBITMQ = new RabbitMQContainer(
-            DockerImageName.parse("rabbitmq:4.2.8-management")
+            DockerImageName.parse(System.getProperty("test.rabbitmq.image"))
     );
 
     private final List<ConfigurableApplicationContext> contexts = new ArrayList<>();
@@ -88,6 +94,33 @@ class EventOutboxRabbitMqIT {
         assertThat(secondContext.isActive()).isTrue();
     }
 
+    @Test
+    void shouldRouteMixedPublisherBatchAndPreserveWireIdentity() throws Exception {
+        ConfigurableApplicationContext context = startContext("mixed-publisher");
+        IntegrationEventPublisher publisher = context.getBean(IntegrationEventPublisher.class);
+        Instant occurredAt = Instant.parse("2026-01-01T00:00:00.123Z");
+        TestIntegrationEvent first = new TestIntegrationEvent("event-a", occurredAt, DESTINATION, "a", "first");
+        TestIntegrationEvent second = new TestIntegrationEvent("event-b", occurredAt, OTHER_DESTINATION, "b", "second");
+
+        publisher.publishAll(List.of(first, second));
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(CONSUMPTION_PROBE.eventIds()).containsExactly(first.getEventId()));
+        String queue = PartitionedRabbitMessageSupport.queue(OTHER_DESTINATION, 0);
+        Message message = context.getBean(RabbitTemplate.class).receive(queue, 5000);
+        assertThat(message).isNotNull();
+        assertThat(message.getMessageProperties().getHeaders())
+                .containsEntry(IntegrationEventMessageHeaders.EVENT_ID, second.getEventId())
+                .containsEntry(IntegrationEventMessageHeaders.EVENT_TYPE, second.getEventType())
+                .containsEntry(IntegrationEventMessageHeaders.AGGREGATE_TYPE, OTHER_DESTINATION)
+                .containsEntry(IntegrationEventMessageHeaders.AGGREGATE_ID, second.getAggregateId())
+                .containsEntry(MessageHeaders.PARTITION_KEY, second.getAggregateId())
+                .doesNotContainKeys("x-occurred-at", "occurredAt");
+        ObjectMapper mapper = context.getBean(ObjectMapper.class);
+        assertThat(mapper.treeToValue(mapper.readTree(message.getBody()).get("occurredAt"), Instant.class))
+                .isEqualTo(occurredAt);
+    }
+
     private ConfigurableApplicationContext startContext(String consumerId) {
         ConfigurableApplicationContext context = new SpringApplicationBuilder(TestApplication.class)
                 .web(WebApplicationType.NONE)
@@ -111,6 +144,7 @@ class EventOutboxRabbitMqIT {
         properties.put("framework.rabbitmq.partitioned.routing-mode", "selector");
         properties.put("framework.rabbitmq.partitioned.selector.algorithm", "hash");
         properties.put("framework.rabbitmq.partitioned.destinations." + DESTINATION, 1);
+        properties.put("framework.rabbitmq.partitioned.destinations." + OTHER_DESTINATION, 1);
         properties.put("framework.rabbitmq.partitioned.dead-letter.enabled", false);
         properties.put("test.consumer-id", consumerId);
         return properties;

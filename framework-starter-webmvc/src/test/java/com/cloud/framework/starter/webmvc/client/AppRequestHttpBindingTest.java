@@ -8,6 +8,7 @@ import jakarta.validation.Valid;
 import org.hibernate.validator.messageinterpolation.ParameterMessageInterpolator;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.validation.beanvalidation.LocalValidatorFactoryBean;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -23,7 +24,7 @@ class AppRequestHttpBindingTest {
         try (var validator = new LocalValidatorFactoryBean()) {
             validator.setMessageInterpolator(new ParameterMessageInterpolator());
             validator.afterPropertiesSet();
-            var client = MockMvcBuilders.standaloneSetup(new Controller())
+            MockMvc client = MockMvcBuilders.standaloneSetup(new Controller())
                     .setControllerAdvice(new AppRequestBodyAdvice(),
                             new WebMvcExceptionHandler())
                     .setValidator(validator).build();

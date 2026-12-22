@@ -2,17 +2,17 @@
 
 ## 测试目标
 
-该测试使用两个独立 Spring ApplicationContext 和同一个真实 RabbitMQ，验证：
+Direct Outbox 场景使用两个独立 Spring ApplicationContext 和同一个真实 RabbitMQ，验证以下行为。
 
 - `IntegrationEventOutbox` 装配为 `DirectIntegrationEventOutbox`。
 - `IntegrationEventPublisher` 装配为 `PartitionedIntegrationEventPublisher`。
-- 生产者使用 `publisher-confirm` 批量发送 20 个事件。
+- 生产者使用 `publisher-confirm` 按输入顺序逐条确认 20 个事件。
 - 同一分区队列注册两个消费者时，只有一个 active consumer 消费全部消息。
 
 单独执行：
 
 ```bash
-mvn verify -pl :framework-starter-outbox-rabbitmq-test -am \
+mvn -Pintegration-tests verify -pl :framework-starter-outbox-rabbitmq-test -am \
   -Dit.test=EventOutboxRabbitMqIT
 ```
 
@@ -24,9 +24,12 @@ framework.rabbitmq.producer.reliability-mode=publisher-confirm
 framework.rabbitmq.partitioned.routing-mode=selector
 framework.rabbitmq.partitioned.selector.algorithm=hash
 framework.rabbitmq.partitioned.destinations.event-outbox-test=1
+framework.rabbitmq.partitioned.destinations.event-outbox-other=1
 ```
 
 测试构造 20 个不同 `eventId` 的事件，使用相同的 `aggregateType=event-outbox-test` 和 `aggregateId=aggregate-1`，通过一次 `outbox.appendAll(events)` 发布。
+
+另一个场景 `shouldRouteMixedPublisherBatchAndPreserveWireIdentity` 在单个上下文直接调用通用发布器，一次提交两个目的地的事件。第一个队列的监听器只收到 `event-a`。测试从第二个队列读取原始消息，核对 `event-b` 的四个身份头、分区键和载荷中的 `occurredAt`，并检查发生时间未写入 Header。
 
 ## 自动判定
 
@@ -50,7 +53,7 @@ framework.rabbitmq.partitioned.destinations.event-outbox-test=1
 从 IDE Debug 运行测试。停在第一个断点时执行：
 
 ```bash
-docker ps --filter ancestor=rabbitmq:4.2.8-management
+docker ps --format '{{.Image}} {{.Names}}' | grep '^rabbitmq:'
 docker port <container-id> 15672/tcp
 ```
 

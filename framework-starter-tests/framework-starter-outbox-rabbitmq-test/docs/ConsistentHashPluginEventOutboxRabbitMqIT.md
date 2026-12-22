@@ -12,7 +12,7 @@
 单独执行：
 
 ```bash
-mvn verify -pl :framework-starter-outbox-rabbitmq-test -am \
+mvn -Pintegration-tests verify -pl :framework-starter-outbox-rabbitmq-test -am \
   -Dit.test=ConsistentHashPluginEventOutboxRabbitMqIT
 ```
 
@@ -25,7 +25,7 @@ framework.rabbitmq.partitioned.routing-mode=consistent-hash-plugin
 framework.rabbitmq.partitioned.destinations.consistent-hash-event-outbox-test=4
 ```
 
-测试交错发送 64 个 partition key，每个 key 包含 sequence 0 到 4，共 320 条消息。RabbitMQ 容器通过 `src/test/resources/rabbitmq/enabled_plugins` 启用一致性哈希插件。
+测试按 64 个 partition key 分成 64 个单聚合批次发送，每个 key 包含 sequence 0 到 4，共 320 条消息。RabbitMQ 容器通过 `src/test/resources/rabbitmq/enabled_plugins` 启用一致性哈希插件。
 
 ## 自动判定
 
@@ -40,13 +40,13 @@ framework.rabbitmq.partitioned.destinations.consistent-hash-event-outbox-test=4
 
 在 `shouldKeepEachPartitionKeyOnOneOrderedQueueWithConsistentHashPlugin` 中设置两个断点：
 
-1. `awaitFourQueuesWithTwoConsumers(firstContext)` 之后、`outbox.appendAll(events())` 之前。
+1. `awaitFourQueuesWithTwoConsumers(firstContext)` 之后、`outbox.appendAll(events(keyIndex))` 之前。
 2. Awaitility 消费断言完成之后。
 
 停在第一个断点时确认插件与拓扑：
 
 ```bash
-docker ps --filter ancestor=rabbitmq:4.2.8-management
+docker ps --format '{{.Image}} {{.Names}}' | grep '^rabbitmq:'
 docker exec <container-id> rabbitmq-plugins is_enabled rabbitmq_consistent_hash_exchange
 docker port <container-id> 15672/tcp
 ```

@@ -1,6 +1,7 @@
 package com.cloud.framework.starter.outbox.jpa.rabbitmq.test.persistence;
 
 import com.cloud.framework.starter.outbox.persistence.OutboxStatus;
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -28,6 +29,7 @@ public class IntegrationEventOutboxDO {
 
     private String aggregateId;
 
+    @Column(columnDefinition = "timestamp(9) with time zone")
     private Instant occurredAt;
 
     private String payload;
@@ -36,6 +38,8 @@ public class IntegrationEventOutboxDO {
     private OutboxStatus status;
 
     private Integer retryCount;
+
+    private String claimToken;
 
     private Instant publishedAt;
 

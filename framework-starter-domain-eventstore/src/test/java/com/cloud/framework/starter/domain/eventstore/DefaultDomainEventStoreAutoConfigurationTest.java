@@ -23,7 +23,7 @@ class DefaultDomainEventStoreAutoConfigurationTest {
             .withBean(LongIdGenerator.class, () -> name -> 1L);
 
     @Test
-    void assemblesTheDefaultStoreWithTheGeneratedMapStructMapper() {
+    void shouldAssembleTheDefaultStoreWithTheGeneratedMapStructMapper() {
         List<DomainEventEnvelope> storedEvents = new ArrayList<>();
         this.contextRunner
                 .withBean(DomainEventEnvelopePersistenceRepository.class, () -> storedEvents::addAll)

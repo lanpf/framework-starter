@@ -1,10 +1,16 @@
 package com.cloud.framework.starter.webmvc.error;
 
 import com.cloud.framework.core.request.RequestError;
-import com.cloud.framework.kernel.error.BaseException;
+import com.cloud.framework.kernel.error.BizError;
+import com.cloud.framework.kernel.error.BizException;
+import com.cloud.framework.kernel.error.ErrorCodeNamespace;
+import com.cloud.framework.kernel.error.ErrorCodePrefix;
 import com.cloud.framework.kernel.error.Error;
 import com.cloud.framework.kernel.error.FrameworkError;
 import com.cloud.framework.kernel.error.FrameworkException;
+import com.cloud.framework.kernel.error.TechException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -15,6 +21,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.validation.beanvalidation.LocalValidatorFactoryBean;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -30,28 +37,31 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class WebMvcExceptionHandlerTest {
     @Test
     void shouldPreserveBusinessErrorsAndReturnServerErrorsForUnexpectedFailures() throws Exception {
-        try (var validator = validator()) {
+        try (LocalValidatorFactoryBean validator = validator()) {
             MockMvc client = client(validator);
-            var business = client.perform(get("/business")).andExpect(status().isOk()).andReturn();
+            MvcResult business = client.perform(get("/business")).andExpect(status().isOk()).andReturn();
             assertFailure(business.getResponse().getContentAsString(), "300001", TestBusinessError.REJECTED.errorMessage());
-            var framework = client.perform(get("/framework")).andExpect(status().isInternalServerError()).andReturn();
+            MvcResult framework = client.perform(get("/framework")).andExpect(status().isInternalServerError()).andReturn();
             assertFailure(framework.getResponse().getContentAsString(), "100020", RequestError.REQUEST_INVALID.errorMessage());
-            var unexpected = client.perform(get("/unexpected")).andExpect(status().isInternalServerError()).andReturn();
+            String technical = client.perform(get("/technical")).andExpect(status().isInternalServerError())
+                    .andReturn().getResponse().getContentAsString();
+            assertFailure(technical, RequestError.REQUEST_INVALID);
+            MvcResult unexpected = client.perform(get("/unexpected")).andExpect(status().isInternalServerError()).andReturn();
             assertFailure(unexpected.getResponse().getContentAsString(), FrameworkError.INTERNAL_ERROR);
         }
     }
 
     @Test
     void shouldTranslateMalformedBodiesAndParameterConversionFailures() throws Exception {
-        try (var validator = validator()) {
+        try (LocalValidatorFactoryBean validator = validator()) {
             MockMvc client = client(validator);
-            var malformed = client.perform(post("/body").contentType(MediaType.APPLICATION_JSON).content("{"))
+            MvcResult malformed = client.perform(post("/body").contentType(MediaType.APPLICATION_JSON).content("{"))
                     .andExpect(status().isBadRequest()).andReturn();
             assertFailure(malformed.getResponse().getContentAsString(), RequestError.REQUEST_MALFORMED);
-            var missing = client.perform(post("/body").contentType(MediaType.APPLICATION_JSON))
+            MvcResult missing = client.perform(post("/body").contentType(MediaType.APPLICATION_JSON))
                     .andExpect(status().isBadRequest()).andReturn();
             assertFailure(missing.getResponse().getContentAsString(), RequestError.REQUEST_MALFORMED);
-            var conversion = client.perform(get("/parameter").param("count", "not-a-number"))
+            MvcResult conversion = client.perform(get("/parameter").param("count", "not-a-number"))
                     .andExpect(status().isBadRequest()).andReturn();
             assertFailure(conversion.getResponse().getContentAsString(), RequestError.REQUEST_INVALID);
         }
@@ -59,19 +69,19 @@ class WebMvcExceptionHandlerTest {
 
     @Test
     void shouldPreserveProtocolStatusesAndHeaders() throws Exception {
-        try (var validator = validator()) {
+        try (LocalValidatorFactoryBean validator = validator()) {
             MockMvc client = client(validator);
-            var method = client.perform(get("/body")).andExpect(status().isMethodNotAllowed())
+            MvcResult method = client.perform(get("/body")).andExpect(status().isMethodNotAllowed())
                     .andExpect(header().string(HttpHeaders.ALLOW, "POST")).andReturn();
             assertFailure(method.getResponse().getContentAsString(), RequestError.REQUEST_REJECTED);
-            var media = client.perform(post("/body").contentType(MediaType.TEXT_PLAIN).content("value"))
+            MvcResult media = client.perform(post("/body").contentType(MediaType.TEXT_PLAIN).content("value"))
                     .andExpect(status().isUnsupportedMediaType())
                     .andExpect(header().string(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE)).andReturn();
             assertFailure(media.getResponse().getContentAsString(), RequestError.REQUEST_REJECTED);
-            var explicit = client.perform(get("/explicit-status")).andExpect(status().isTooManyRequests())
+            MvcResult explicit = client.perform(get("/explicit-status")).andExpect(status().isTooManyRequests())
                     .andExpect(header().string(HttpHeaders.RETRY_AFTER, "7")).andReturn();
             assertFailure(explicit.getResponse().getContentAsString(), RequestError.REQUEST_REJECTED);
-            var unavailable = client.perform(get("/unavailable")).andExpect(status().isServiceUnavailable())
+            MvcResult unavailable = client.perform(get("/unavailable")).andExpect(status().isServiceUnavailable())
                     .andExpect(header().string(HttpHeaders.RETRY_AFTER, "2")).andReturn();
             assertFailure(unavailable.getResponse().getContentAsString(), FrameworkError.INTERNAL_ERROR);
         }
@@ -79,15 +89,15 @@ class WebMvcExceptionHandlerTest {
 
     @Test
     void shouldDistinguishInvalidInputsFromInvalidReturnValues() throws Exception {
-        try (var validator = validator()) {
+        try (LocalValidatorFactoryBean validator = validator()) {
             MockMvc client = client(validator);
-            var body = client.perform(post("/body").contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"\"}"))
+            MvcResult body = client.perform(post("/body").contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"\"}"))
                     .andExpect(status().isBadRequest()).andReturn();
             assertFailure(body.getResponse().getContentAsString(), RequestError.REQUEST_INVALID);
-            var parameter = client.perform(get("/parameter").param("count", "0"))
+            MvcResult parameter = client.perform(get("/parameter").param("count", "0"))
                     .andExpect(status().isBadRequest()).andReturn();
             assertFailure(parameter.getResponse().getContentAsString(), RequestError.REQUEST_INVALID);
-            var returned = client.perform(get("/invalid-return")).andExpect(status().isInternalServerError()).andReturn();
+            MvcResult returned = client.perform(get("/invalid-return")).andExpect(status().isInternalServerError()).andReturn();
             assertFailure(returned.getResponse().getContentAsString(), FrameworkError.INTERNAL_ERROR);
         }
     }
@@ -109,10 +119,11 @@ class WebMvcExceptionHandlerTest {
     }
 
     private static void assertFailure(String body, String code, String message) throws Exception {
-        var json = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body);
+        JsonNode json = new ObjectMapper().readTree(body);
         assertEquals(code, json.get("code").asText());
         assertEquals(message, json.get("message").asText());
         assertTrue(json.get("data").isNull());
+        assertFalse(body.contains("internal detail"));
     }
 
     public record Payload(@NotBlank String name) { }
@@ -127,6 +138,10 @@ class WebMvcExceptionHandlerTest {
         public String invalidReturn() { return null; }
         @GetMapping("/business")
         public String business() { throw new TestBusinessException(); }
+        @GetMapping("/technical")
+        public String technical() {
+            throw new TechException(RequestError.REQUEST_INVALID, "internal detail") {};
+        }
         @GetMapping("/framework")
         public String framework() { throw new FrameworkException(RequestError.REQUEST_INVALID, "internal detail"); }
         @GetMapping("/unexpected")
@@ -148,17 +163,20 @@ class WebMvcExceptionHandlerTest {
         }
     }
 
-    enum TestBusinessError implements Error {
+    enum TestBusinessError implements BizError {
         REJECTED;
 
         @Override
-        public String getErrorCode() { return "300001"; }
+        public ErrorCodePrefix getPrefix() { return new ErrorCodePrefix(ErrorCodeNamespace.SERVICE, 0); }
 
         @Override
-        public String getErrorMessage() { return "业务拒绝"; }
+        public int getLocalCode() { return 1; }
+
+        @Override
+        public String getMessage() { return "业务拒绝"; }
     }
 
-    static final class TestBusinessException extends BaseException {
+    static final class TestBusinessException extends BizException {
         private TestBusinessException() { super(TestBusinessError.REJECTED); }
     }
 }

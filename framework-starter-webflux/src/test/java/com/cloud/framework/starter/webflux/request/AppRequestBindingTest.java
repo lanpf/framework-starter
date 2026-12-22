@@ -29,7 +29,7 @@ import reactor.core.publisher.Mono;
 class AppRequestBindingTest {
     @Test
     void shouldBindStandardRequestBodyBeforeValidation() {
-        try (var context = context()) {
+        try (AnnotationConfigReactiveWebApplicationContext context = context()) {
             WebTestClient client = WebTestClient.bindToApplicationContext(context).build();
             headers(client.post().uri("/plain")).contentType(MediaType.APPLICATION_JSON)
                     .bodyValue("{\"appId\":\"forged\",\"clientId\":\"forged\",\"userId\":\"forged\",\"name\":\"value\"}")
@@ -45,7 +45,7 @@ class AppRequestBindingTest {
 
     @Test
     void shouldBindReactiveRequestBodiesWithoutChangingTheirShape() {
-        try (var context = context()) {
+        try (AnnotationConfigReactiveWebApplicationContext context = context()) {
             WebTestClient client = WebTestClient.bindToApplicationContext(context).build();
             headers(client.post().uri("/mono")).contentType(MediaType.APPLICATION_JSON)
                     .bodyValue("{\"name\":\"mono\"}").exchange().expectStatus().isOk()
@@ -60,7 +60,7 @@ class AppRequestBindingTest {
 
     @Test
     void shouldPreserveOptionalBodiesAndOrdinaryPayloads() {
-        try (var context = context()) {
+        try (AnnotationConfigReactiveWebApplicationContext context = context()) {
             WebTestClient client = WebTestClient.bindToApplicationContext(context).build();
             client.post().uri("/optional").exchange().expectStatus().isOk().expectBody(String.class).isEqualTo("absent");
             client.post().uri("/ordinary").contentType(MediaType.APPLICATION_JSON).bodyValue("{\"value\":\"unchanged\"}")
@@ -73,7 +73,7 @@ class AppRequestBindingTest {
 
     @Test
     void shouldBindHeaderOnlyContextAndClearMissingOptionalHeaders() {
-        try (var context = context()) {
+        try (AnnotationConfigReactiveWebApplicationContext context = context()) {
             WebTestClient client = WebTestClient.bindToApplicationContext(context).build();
             client.get().uri("/context").header(RequestHeader.APP_ID.headerName(), "app")
                     .exchange().expectStatus().isOk().expectBody(String.class).isEqualTo("app");

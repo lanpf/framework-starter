@@ -2,7 +2,7 @@
 
 ## 测试目标
 
-该测试使用两个独立 Spring ApplicationContext 和同一个真实 Redis，验证 Spring Integration `RedisLockRegistry` 的互斥、自动续期、固定租期和资源命名。
+该测试使用多个独立 Spring ApplicationContext 和同一个真实 Redis，验证 Spring Integration `RedisLockRegistry` 的互斥、自动续期、固定租期和资源命名。
 
 测试类：
 
@@ -13,9 +13,13 @@ src/test/java/com/cloud/framework/starter/lock/redis/test/SpringIntegrationRedis
 单独执行：
 
 ```bash
-mvn verify -pl :framework-starter-lock-redis-test -am \
+mvn -Pintegration-tests verify -pl :framework-starter-lock-redis-test -am \
   -Dit.test=SpringIntegrationRedisLockIT
 ```
+
+## 命名空间隔离与异常释放
+
+`shouldIsolateNamespacesAndReleaseAfterCallbackFailure` 创建三个上下文。在持锁回调内设置断点，观察同名应用的 peer 对相同资源返回空值，另一应用返回 independent。回调抛出原异常后，peer 应立即返回 released，无需等待租期届满。
 
 ## 自动续期场景
 
@@ -74,7 +78,7 @@ owner 持续执行但不主动释放，Redis key 应在约 `1s` 后消失。cont
 Debug 运行测试，停住后执行：
 
 ```bash
-docker ps --filter ancestor=redis:8.4.4
+docker ps --format '{{.Image}} {{.Names}}' | grep '^redis:'
 docker exec -it <container-id> redis-cli
 ```
 

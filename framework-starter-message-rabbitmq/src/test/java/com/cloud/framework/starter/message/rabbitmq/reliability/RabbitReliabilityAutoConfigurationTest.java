@@ -16,7 +16,7 @@ class RabbitReliabilityAutoConfigurationTest {
             .withBean(ConnectionFactory.class, () -> mock(ConnectionFactory.class));
 
     @Test
-    void preservesNativeRabbitConfigurationWhenReliabilityModeIsMissing() {
+    void shouldPreserveNativeRabbitConfigurationWhenReliabilityModeIsMissing() {
         this.contextRunner.run(context -> {
             assertThat(context).doesNotHaveBean("rabbitProducerReliabilityBeanPostProcessor");
             assertThat(context).doesNotHaveBean("rabbitReliabilityTemplateCustomizer");
@@ -26,7 +26,7 @@ class RabbitReliabilityAutoConfigurationTest {
     }
 
     @Test
-    void groupsProducerTransactionInfrastructure() {
+    void shouldGroupProducerTransactionInfrastructure() {
         this.contextRunner
                 .withPropertyValues("framework.rabbitmq.producer.reliability-mode=transaction")
                 .run(context -> {
@@ -38,7 +38,7 @@ class RabbitReliabilityAutoConfigurationTest {
     }
 
     @Test
-    void groupsPublisherConfirmInfrastructure() {
+    void shouldGroupPublisherConfirmInfrastructure() {
         this.contextRunner
                 .withPropertyValues("framework.rabbitmq.producer.reliability-mode=publisher-confirm")
                 .run(context -> {
@@ -50,7 +50,7 @@ class RabbitReliabilityAutoConfigurationTest {
     }
 
     @Test
-    void groupsConsumerTransactionInfrastructureIndependently() {
+    void shouldGroupConsumerTransactionInfrastructureIndependently() {
         this.contextRunner
                 .withPropertyValues("framework.rabbitmq.consumer.reliability-mode=transaction")
                 .run(context -> {

@@ -1,14 +1,21 @@
 package com.cloud.framework.starter.outbox.reliable;
 
+import com.cloud.framework.starter.outbox.reliable.OutboxMonitor.Outcome;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.task.AsyncTaskExecutor;
 import org.springframework.retry.RetryOperations;
 
-@Slf4j
 @RequiredArgsConstructor
 public class IntegrationEventOutboxSignalListener {
+    private OutboxMonitor monitor = new OutboxMonitor(null);
+
+    @Autowired(required = false)
+    void setMonitor(OutboxMonitor monitor) {
+        this.monitor = monitor;
+    }
+
     private final IntegrationEventOutboxPublisher outboxPublisher;
     private final AsyncTaskExecutor taskExecutor;
     private final RetryOperations retryOperations;
@@ -21,11 +28,14 @@ public class IntegrationEventOutboxSignalListener {
     private void publish(IntegrationEventOutboxSignal signal) {
         try {
             retryOperations.execute(context -> {
+                if (context.getRetryCount() > 0) {
+                    monitor.record(Outcome.SIGNAL_RETRY);
+                }
                 outboxPublisher.publish(signal.batchId());
                 return null;
             });
         } catch (Exception ex) {
-            log.error("Integration event outbox signal exhausted retries. batchId={}", signal.batchId(), ex);
+            monitor.record(Outcome.SIGNAL_EXHAUSTED);
         }
     }
 }

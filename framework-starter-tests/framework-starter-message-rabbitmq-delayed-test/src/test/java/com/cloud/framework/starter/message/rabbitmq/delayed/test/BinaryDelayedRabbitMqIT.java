@@ -36,7 +36,7 @@ class BinaryDelayedRabbitMqIT {
 
     @Container
     private static final RabbitMQContainer RABBITMQ = new RabbitMQContainer(
-            DockerImageName.parse("rabbitmq:4.2.8-management")
+            DockerImageName.parse(System.getProperty("test.rabbitmq.image"))
     ).withRabbitMQConfig(MountableFile.forClasspathResource("rabbitmq/rabbitmq.conf"));
 
     private ConfigurableApplicationContext context;

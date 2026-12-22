@@ -1,10 +1,10 @@
 package com.cloud.framework.starter.message.rabbitmq;
 
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotNull;
 import lombok.Getter;
 import lombok.Setter;
+import org.hibernate.validator.constraints.time.DurationMin;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 
@@ -37,11 +37,13 @@ public class RabbitMessageProperties {
         private ProducerReliabilityMode reliabilityMode;
 
         @NotNull
+        @DurationMin(millis = 1, message = "must be at least one millisecond")
         private Duration confirmTimeout = Duration.ofSeconds(5);
 
-        @AssertTrue(message = "framework.rabbitmq.producer.confirm-timeout must be positive")
+        /** @deprecated Validate confirmTimeout through Bean Validation. */
+        @Deprecated
         public boolean isConfirmTimeoutValid() {
-            return this.confirmTimeout != null && !this.confirmTimeout.isZero() && !this.confirmTimeout.isNegative();
+            return this.confirmTimeout != null && this.confirmTimeout.compareTo(Duration.ofMillis(1)) >= 0;
         }
     }
 

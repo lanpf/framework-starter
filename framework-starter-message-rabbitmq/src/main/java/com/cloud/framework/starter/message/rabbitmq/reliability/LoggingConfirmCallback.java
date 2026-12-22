@@ -1,17 +1,15 @@
 package com.cloud.framework.starter.message.rabbitmq.reliability;
 
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 
-@Slf4j
 public class LoggingConfirmCallback implements RabbitTemplate.ConfirmCallback {
+    private final RabbitFailureWindow failures = new RabbitFailureWindow();
+
     @Override
     public void confirm(CorrelationData correlationData, boolean ack, String cause) {
-        if (ack) {
-            log.debug("Rabbit message confirmed. correlationData={}", correlationData);
-            return;
+        if (!ack) {
+            failures.report("nack", 0);
         }
-        log.warn("Rabbit message confirm failed. correlationData={}, cause={}", correlationData, cause);
     }
 }

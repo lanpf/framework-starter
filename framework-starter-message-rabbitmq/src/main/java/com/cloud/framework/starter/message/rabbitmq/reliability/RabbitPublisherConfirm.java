@@ -18,6 +18,7 @@ import org.springframework.amqp.core.ReturnedMessage;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitOperations;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.validation.annotation.Validated;
 
 @Validated
@@ -25,19 +26,36 @@ import org.springframework.validation.annotation.Validated;
 public class RabbitPublisherConfirm {
     private final RabbitMessageProperties properties;
 
+    private RabbitMonitor monitor;
+
+    @Autowired(required = false)
+    void setMonitor(RabbitMonitor monitor) {
+        this.monitor = monitor;
+    }
+
+    private void observe(String name, Runnable send) {
+        if (monitor == null) {
+            send.run();
+        } else {
+            monitor.observe(name, send);
+        }
+    }
+
     public void send(
             @NotNull Runnable nativeSender,
             @NotNull Consumer<CorrelationData> confirmSender
     ) {
         if (this.properties.getProducer().getReliabilityMode()
                 != RabbitMessageProperties.ProducerReliabilityMode.PUBLISHER_CONFIRM) {
-            Require.notNull(nativeSender, "Rabbit native sender must not be null.").run();
+            observe("framework.rabbitmq.publish", Require.notNull(nativeSender, "Rabbit native sender must not be null."));
             return;
         }
 
-        CorrelationData correlationData = new CorrelationData();
-        Require.notNull(confirmSender, "Rabbit confirm sender must not be null.").accept(correlationData);
-        await(correlationData, this.properties.getProducer().getConfirmTimeout());
+        observe("framework.rabbitmq.publish", () -> {
+            CorrelationData correlationData = new CorrelationData();
+            Require.notNull(confirmSender, "Rabbit confirm sender must not be null.").accept(correlationData);
+            observe("framework.rabbitmq.confirm", () -> await(correlationData, this.properties.getProducer().getConfirmTimeout()));
+        });
     }
 
     public void sendBatch(
@@ -54,11 +72,11 @@ public class RabbitPublisherConfirm {
 
         Require.notNull(rabbitTemplate, "Rabbit template must not be null.");
         Require.notNull(confirmSender, "Rabbit batch confirm sender must not be null.");
-        rabbitTemplate.invoke(operations -> {
+        observe("framework.rabbitmq.publish", () -> rabbitTemplate.invoke(operations -> {
             List<CorrelationData> correlationDataList = confirmSender.apply(operations);
-            awaitAll(correlationDataList, this.properties.getProducer().getConfirmTimeout());
+            observe("framework.rabbitmq.confirm", () -> awaitAll(correlationDataList, this.properties.getProducer().getConfirmTimeout()));
             return null;
-        });
+        }));
     }
 
     private void await(CorrelationData correlationData, Duration timeout) {
@@ -127,10 +145,7 @@ public class RabbitPublisherConfirm {
         if (returnedMessage != null) {
             throw new FrameworkException(
                     MessageError.MESSAGE_RETURNED,
-                    "Rabbit message was returned. exchange=" + returnedMessage.getExchange()
-                            + ", routingKey=" + returnedMessage.getRoutingKey()
-                            + ", replyCode=" + returnedMessage.getReplyCode()
-                            + ", replyText=" + returnedMessage.getReplyText()
+                    "Rabbit message was returned. replyCode=" + returnedMessage.getReplyCode()
             );
         }
         Require.notNull(confirm, () -> new FrameworkException(
@@ -139,7 +154,7 @@ public class RabbitPublisherConfirm {
         if (!confirm.isAck()) {
             throw new FrameworkException(
                     MessageError.PUBLISHER_CONFIRM_FAILED,
-                    "Rabbit publisher confirm failed. reason=" + confirm.getReason()
+                    "Rabbit publisher confirm failed with a nack."
             );
         }
     }

@@ -27,6 +27,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 @ConditionalOnClass({RabbitTemplate.class, CachingConnectionFactory.class})
 @EnableConfigurationProperties(RabbitMessageProperties.class)
 @Import({
+        RabbitMetricsConfiguration.class,
         RabbitReliabilityAutoConfiguration.ProducerTransactionAutoConfiguration.class,
         RabbitReliabilityAutoConfiguration.PublisherConfirmAutoConfiguration.class,
         RabbitReliabilityAutoConfiguration.ConsumerTransactionAutoConfiguration.class
@@ -96,12 +97,26 @@ public class RabbitReliabilityAutoConfiguration {
         @ConditionalOnMissingBean(name = "rabbitReliabilityTemplateCustomizer")
         RabbitTemplateCustomizer rabbitReliabilityTemplateCustomizer(
                 ObjectProvider<RabbitTemplate.ConfirmCallback> confirmCallback,
-                ObjectProvider<RabbitTemplate.ReturnsCallback> returnsCallback
+                ObjectProvider<RabbitTemplate.ReturnsCallback> returnsCallback,
+                ObjectProvider<RabbitMonitor> monitors
         ) {
             return rabbitTemplate -> {
                 rabbitTemplate.setMandatory(true);
-                rabbitTemplate.setConfirmCallback(confirmCallback.getIfUnique(LoggingConfirmCallback::new));
-                rabbitTemplate.setReturnsCallback(returnsCallback.getIfUnique(LoggingReturnsCallback::new));
+                RabbitTemplate.ConfirmCallback confirms = confirmCallback.getIfUnique(LoggingConfirmCallback::new);
+                RabbitTemplate.ReturnsCallback returns = returnsCallback.getIfUnique(LoggingReturnsCallback::new);
+                RabbitMonitor monitor = monitors.getIfUnique();
+                rabbitTemplate.setConfirmCallback((data, ack, cause) -> {
+                    if (monitor != null) {
+                        monitor.count(ack ? "ack" : "nack");
+                    }
+                    confirms.confirm(data, ack, cause);
+                });
+                rabbitTemplate.setReturnsCallback(message -> {
+                    if (monitor != null) {
+                        monitor.count("returned");
+                    }
+                    returns.returnedMessage(message);
+                });
             };
         }
     }

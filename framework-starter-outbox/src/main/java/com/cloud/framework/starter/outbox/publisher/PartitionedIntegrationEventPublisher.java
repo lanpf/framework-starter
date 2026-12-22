@@ -1,15 +1,12 @@
 package com.cloud.framework.starter.outbox.publisher;
 
-import com.cloud.framework.kernel.error.FrameworkException;
-import com.cloud.framework.kernel.validation.Require;
 import com.cloud.framework.message.PartitionedOperations;
 import com.cloud.framework.message.integration.IntegrationEvent;
 import com.cloud.framework.message.integration.IntegrationEventHeaders;
 import com.cloud.framework.message.integration.IntegrationEventPublisher;
-import com.cloud.framework.starter.outbox.error.OutboxError;
+import com.cloud.framework.message.integration.IntegrationEventValidator;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
-import org.springframework.util.ObjectUtils;
 import org.springframework.validation.annotation.Validated;
 
 @Validated
@@ -19,7 +16,7 @@ public class PartitionedIntegrationEventPublisher implements IntegrationEventPub
 
     @Override
     public void publish(IntegrationEvent event) {
-        Require.notNull(event, "Integration event must not be null.");
+        IntegrationEventValidator.validate(event);
         partitionedOperations.convertAndSend(
                 event.getAggregateType(),
                 event,
@@ -30,26 +27,15 @@ public class PartitionedIntegrationEventPublisher implements IntegrationEventPub
 
     @Override
     public void publishAll(List<? extends IntegrationEvent> events) {
-        Require.notEmpty(events, "Integration event batch must not be null or empty.");
-        Require.noNulls(events, "Integration event batch must not contain null events.");
-        partitionedOperations.convertAndSendBatch(
-                resolveDestination(events),
-                events,
-                IntegrationEventHeaders::from,
-                IntegrationEvent::getAggregateId
-        );
-    }
-
-    private String resolveDestination(List<? extends IntegrationEvent> events) {
-        String destination = events.get(0).getAggregateType();
-        boolean sameDestination = events.stream()
-                .allMatch(event -> ObjectUtils.nullSafeEquals(destination, event.getAggregateType()));
-        if (!sameDestination) {
-            throw new FrameworkException(
-                    OutboxError.BATCH_AGGREGATE_MISMATCH,
-                    "Integration event batch must use one aggregate type."
+        IntegrationEventValidator.validateBatch(events);
+        // 保留批量端口的确认要求。每条确认成功后才允许发送下一条。
+        for (IntegrationEvent event : events) {
+            partitionedOperations.convertAndSendBatch(
+                    event.getAggregateType(),
+                    List.of(event),
+                    IntegrationEventHeaders::from,
+                    IntegrationEvent::getAggregateId
             );
         }
-        return destination;
     }
 }

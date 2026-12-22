@@ -6,7 +6,7 @@
 
     <groupId>com.cloud</groupId>
     <artifactId>framework-starter-bom</artifactId>
-    <version>0.5.0-SNAPSHOT</version>
+    <version>0.6.0-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>framework-starter-bom</name>
@@ -18,6 +18,11 @@
 
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>com.cloud</groupId>
+                <artifactId>framework-starter-audit-actuator</artifactId>
+                <version>${revision.version}</version>
+            </dependency>
             <dependency>
                 <groupId>com.cloud</groupId>
                 <artifactId>framework-starter-autoconfigure</artifactId>

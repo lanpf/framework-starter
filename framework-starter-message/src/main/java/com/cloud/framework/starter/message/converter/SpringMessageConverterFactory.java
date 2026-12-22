@@ -46,7 +46,7 @@ public final class SpringMessageConverterFactory {
                         .newInstance());
             } catch (ClassNotFoundException | InvocationTargetException | InstantiationException
                      | IllegalAccessException | NoSuchMethodException ex) {
-                log.warn("Failed to register optional FastJSON message converter.", ex);
+                log.warn("Failed to register optional FastJSON message converter. type={}", ex.getClass().getName());
             }
         }
 

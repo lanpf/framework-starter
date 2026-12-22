@@ -45,7 +45,9 @@ class RedissonRedisLockIT {
     private static final Duration OWNER_TIMEOUT = Duration.ofSeconds(10);
 
     @Container
-    private static final RedisContainer REDIS = new RedisContainer(DockerImageName.parse("redis:8.4.4"));
+    private static final RedisContainer REDIS = new RedisContainer(
+            DockerImageName.parse(System.getProperty("test.redis.image"))
+    );
 
     private final List<ConfigurableApplicationContext> contexts = new ArrayList<>();
 
@@ -55,6 +57,21 @@ class RedissonRedisLockIT {
             this.contexts.get(index).close();
         }
         this.contexts.clear();
+    }
+
+    @Test
+    void shouldIsolateNamespacesAndReleaseAfterCallbackFailure() throws Exception {
+        LockExecutor owner = startContext("owner", AUTO_RENEWAL_LEASE_TIME, true).getBean(LockExecutor.class);
+        LockExecutor peer = startContext("owner", AUTO_RENEWAL_LEASE_TIME, true).getBean(LockExecutor.class);
+        LockExecutor other = startContext("other", AUTO_RENEWAL_LEASE_TIME, true).getBean(LockExecutor.class);
+        LockContext resource = new LockContext(LOCK_WAIT_TIME, "failure", "same-resource");
+        IllegalStateException failure = new IllegalStateException("callback failed");
+        assertThatThrownBy(() -> owner.execute(resource, () -> {
+            assertThat(peer.execute(resource, () -> "blocked")).isEmpty();
+            assertThat(other.execute(resource, () -> "independent")).contains("independent");
+            throw failure;
+        })).isSameAs(failure);
+        assertThat(peer.execute(resource, () -> "released")).contains("released");
     }
 
     @Test

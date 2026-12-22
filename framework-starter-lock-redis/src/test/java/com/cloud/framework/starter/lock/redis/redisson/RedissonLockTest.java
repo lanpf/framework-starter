@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RedissonLockTest {
@@ -42,6 +43,20 @@ class RedissonLockTest {
                 Arrays.asList(waitTimeNanos, leaseTimeNanos, TimeUnit.NANOSECONDS),
                 Arrays.asList(invocationArguments.get())
         );
+    }
+
+    @Test
+    void shouldPreserveTheInterruptFlagWhenImmediateAcquisitionIsInterrupted() {
+        RLock delegate = (RLock) Proxy.newProxyInstance(RLock.class.getClassLoader(),
+                new Class<?>[]{RLock.class}, (proxy, method, arguments) -> {
+                    throw new InterruptedException("interrupted");
+                });
+        try {
+            assertFalse(new RedissonLock(delegate, Duration.ofSeconds(30), false).tryLock());
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     private RLock rLock(AtomicReference<Object[]> invocationArguments) {

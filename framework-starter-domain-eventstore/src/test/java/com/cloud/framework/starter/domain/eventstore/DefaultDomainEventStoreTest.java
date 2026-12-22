@@ -32,7 +32,7 @@ class DefaultDomainEventStoreTest {
                 "payload");
         AtomicLong sequence = new AtomicLong(100L);
         LongIdGenerator idGenerator = name -> {
-            assertEquals(DefaultDomainEventStore.ID_GENERATOR_NAME, name);
+            assertEquals("domain_event", name);
             return sequence.incrementAndGet();
         };
         DefaultDomainEventStore store = new DefaultDomainEventStore(repository, mapper, idGenerator);
@@ -41,6 +41,7 @@ class DefaultDomainEventStoreTest {
         store.appendAll(List.of(new TestDomainEvent(occurredAt), new TestDomainEvent(occurredAt)));
 
         assertEquals(List.of(101L, 102L), storedEvents.stream().map(DomainEventEnvelope::eventId).toList());
+        assertEquals(List.of(occurredAt, occurredAt), storedEvents.stream().map(DomainEventEnvelope::occurredAt).toList());
         assertEquals(List.of("TestDomainEvent", "TestDomainEvent"),
                 storedEvents.stream().map(DomainEventEnvelope::eventType).toList());
     }

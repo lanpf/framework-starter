@@ -12,7 +12,7 @@
 单独执行：
 
 ```bash
-mvn verify -pl :framework-starter-outbox-rabbitmq-test -am \
+mvn -Pintegration-tests verify -pl :framework-starter-outbox-rabbitmq-test -am \
   -Dit.test=PartitionedEventOutboxRabbitMqIT
 ```
 
@@ -26,10 +26,10 @@ framework.rabbitmq.partitioned.selector.algorithm=hash
 framework.rabbitmq.partitioned.destinations.partitioned-event-outbox-test=4
 ```
 
-测试为四个分区各构造 10 个事件，共 40 个事件。事件按 sequence 交错排列后一次批量发布：
+测试为四个分区各构造 10 个事件，共 40 个事件。每个聚合单独调用一次 appendAll，批内按 sequence 顺序发布：
 
 ```text
-p0-s0, p1-s0, p2-s0, p3-s0, ... , p0-s9, p1-s9, p2-s9, p3-s9
+p0-s0 ... p0-s9 | p1-s0 ... p1-s9 | p2-s0 ... p2-s9 | p3-s0 ... p3-s9
 ```
 
 目标队列为：
@@ -56,13 +56,13 @@ partitioned_queue.partitioned-event-outbox-test.3
 
 在 `shouldRouteToFourOrderedParallelPartitionsWithOneActiveConsumerPerQueue` 中设置两个断点：
 
-1. `awaitFourQueuesWithTwoConsumers(firstContext)` 之后、`outbox.appendAll(events())` 之前。
+1. `awaitFourQueuesWithTwoConsumers(firstContext)` 之后、`outbox.appendAll(events(partition))` 之前。
 2. Awaitility 消费断言完成之后。
 
 Debug 运行测试，停在第一个断点后打开 RabbitMQ Management：
 
 ```bash
-docker ps --filter ancestor=rabbitmq:4.2.8-management
+docker ps --format '{{.Image}} {{.Names}}' | grep '^rabbitmq:'
 docker port <container-id> 15672/tcp
 ```
 

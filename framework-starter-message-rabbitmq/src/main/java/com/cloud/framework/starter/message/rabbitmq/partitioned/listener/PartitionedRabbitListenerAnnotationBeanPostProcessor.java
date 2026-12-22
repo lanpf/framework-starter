@@ -122,10 +122,9 @@ public class PartitionedRabbitListenerAnnotationBeanPostProcessor
         }
 
         log.warn(
-                "Ignored @PartitionedRabbitListener {}#{}: same destination '{}' with {}#{}, only the first one will be registered",
+                "Ignored @PartitionedRabbitListener {}#{}: same destination as {}#{}, only the first one will be registered",
                 metadata.getBeanName(),
                 metadata.getMethod().getName(),
-                metadata.getDestination(),
                 existsMetadata.getBeanName(),
                 existsMetadata.getMethod().getName());
     }

@@ -1,11 +1,11 @@
 package com.cloud.framework.starter.domain.eventstore.error;
 
-import com.cloud.framework.kernel.error.BaseError;
 import com.cloud.framework.kernel.error.ErrorCodeNamespace;
 import com.cloud.framework.kernel.error.ErrorCodePrefix;
 import com.cloud.framework.kernel.error.ErrorCodeRange;
+import com.cloud.framework.kernel.error.TechError;
 
-public enum DomainEventStoreError implements BaseError {
+public enum DomainEventStoreError implements TechError {
     SERIALIZATION_FAILED(520, "Domain event serialization failed");
 
     private static final ErrorCodePrefix PREFIX = new ErrorCodePrefix(ErrorCodeNamespace.FRAMEWORK, 0);

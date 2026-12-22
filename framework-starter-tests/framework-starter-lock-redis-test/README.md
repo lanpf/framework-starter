@@ -7,6 +7,8 @@
 
 每种实现都验证：
 
+- 不同命名空间互不阻塞，同命名空间的竞争者在回调抛错后可立即获取锁。
+
 - 两个独立 Spring ApplicationContext 竞争相同资源时保持互斥。
 - `auto-renewal=true` 时，持锁时间超过 `lease-time` 后锁仍然有效。
 - 主动释放后，竞争者能够取得相同资源。
@@ -20,20 +22,20 @@
 - Docker Desktop、OrbStack 或其他兼容 Docker API 的容器运行环境。
 - Docker daemon 已启动，当前用户能够执行 `docker info`。
 
-测试使用 Testcontainers 创建并销毁 `redis:8.4.4`，不要求本机安装 Redis。
+Testcontainers 负责创建和销毁由[测试父 POM](../pom.xml) 中 `test.redis.image` 指定的 Redis 容器，不要求本机安装 Redis。
 
 ## 自动执行
 
 在 `framework-starter` 根目录执行：
 
 ```bash
-mvn verify -pl :framework-starter-lock-redis-test -am
+mvn -Pintegration-tests verify -pl :framework-starter-lock-redis-test -am
 ```
 
 预期结果为：
 
 ```text
-Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 6, Failures: 0, Errors: 0, Skipped: 0
 ```
 
 测试报告位于：

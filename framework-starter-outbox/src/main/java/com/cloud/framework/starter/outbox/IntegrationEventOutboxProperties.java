@@ -1,6 +1,7 @@
 package com.cloud.framework.starter.outbox;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -77,5 +78,27 @@ public class IntegrationEventOutboxProperties {
         @NotNull
         @Positive
         private Long publishingTimeout = 5 * 60 * 1000L;
+
+        @NotNull
+        @Positive
+        private Integer maxBatchSize = 100;
+
+        @NotNull
+        @Positive
+        private Long maxRunMillis = 60_000L;
+
+        @NotNull
+        @Positive
+        private Integer maxEventsPerBatch = 100;
+
+        @NotNull
+        @PositiveOrZero
+        private Long sendReserveMillis = 5_000L;
+
+        @AssertTrue(message = "Send reserve must be below both the lease and the recovery budget")
+        public boolean isSendReserveValid() {
+            return sendReserveMillis == null || publishingTimeout == null || maxRunMillis == null
+                    || (sendReserveMillis < publishingTimeout && sendReserveMillis < maxRunMillis);
+        }
     }
 }

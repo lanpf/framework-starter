@@ -2,7 +2,7 @@
 
 ## 测试目标
 
-本模块验证 `framework-starter-message-rabbitmq` 不依赖 RabbitMQ delayed message exchange 插件，仅使用二进制分层 TTL 队列和 DLX 完成延迟投递：
+本模块验证 `framework-starter-message-rabbitmq` 不依赖 RabbitMQ delayed message exchange 插件，仅使用二进制分层 TTL 队列和 DLX 完成延迟投递，并验证零延迟投递隔离：
 
 - `DelayedOperations` 使用真实 `RabbitTemplate` 发送消息。
 - RabbitMQ 生产者使用 `publisher-confirm` 模式。
@@ -59,7 +59,7 @@ framework-starter-tests/framework-starter-message-rabbitmq-delayed-test/
 预期结果为：
 
 ```text
-Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 2, Failures: 0, Errors: 0, Skipped: 0
 ```
 
 `mvn test` 只执行 Surefire 管理的单元测试，不会执行当前 `*IT`。
@@ -74,6 +74,7 @@ Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
 | `framework.rabbitmq.delayed.levels` | `3` | 建立三个二进制延迟层级 |
 | `framework.rabbitmq.delayed.tick-duration` | `100ms` | 一个 tick 表示 `100ms` |
 | `framework.rabbitmq.delayed.destinations[0]` | `delayed-orders-test` | 声明业务 destination 及其投递队列 |
+| `framework.rabbitmq.delayed.destinations[1]`、`[2]` | `orders`、`1.1.1.orders` | 验证相同路由键的投递隔离 |
 | `framework.rabbitmq.delayed.dead-letter.enabled` | `false` | 本场景不验证业务投递失败后的死信队列 |
 | `message_interceptors.incoming.set_header_timestamp.overwrite` | `true` | 由 RabbitMQ 覆盖并写入 Broker 接收时间 |
 
@@ -93,6 +94,8 @@ Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
 
 ```text
 delayed.delivery.q.delayed-orders-test
+delayed.delivery.q.orders
+delayed.delivery.q.1.1.1.orders
 ```
 
 `700ms` 消息从最高层 Exchange 开始，routing key 为：
@@ -112,6 +115,8 @@ delayed.level.x.2
   -> delayed.level.q.0 (100ms)
   -> delayed.delivery.x
   -> delayed.delivery.q.delayed-orders-test
+delayed.delivery.q.orders
+delayed.delivery.q.1.1.1.orders
 ```
 
 本场景关闭了业务投递死信能力，因此不应声明 `delayed.dlx` 和 `delayed.dlq.delayed-orders-test`。层级队列自身的 DLX 是延迟算法的一部分，不受该开关影响。
@@ -146,7 +151,7 @@ http://localhost:<mapped-port>
 
 - 三个层级队列的 TTL 分别为 `400`、`200`、`100` 毫秒。
 - 每个层级队列的 dead letter exchange 指向下一层 Exchange。
-- 业务投递队列绑定到 `delayed.delivery.x`。
+- 业务投递队列在 `delayed.immediate.x` 上按目的地精确绑定，在 `delayed.delivery.x` 上只保留带三个通配段的绑定。
 - 没有 delayed message exchange 插件类型的 Exchange。
 - 没有业务投递 DLX 和 DLQ。
 
@@ -202,7 +207,7 @@ RabbitMQ Management 中 `delayed.delivery.q.delayed-orders-test` 最终应没有
 
 ## 自动用例判定
 
-测试只通过公共抽象调用一次：
+延迟时间用例通过公共抽象调用一次：
 
 ```java
 delayedOperations.convertAndSend(
@@ -220,3 +225,7 @@ delayedOperations.convertAndSend(
 4. `x-death` 必须按 RabbitMQ 的最近优先顺序包含 `q.0`、`q.1`、`q.2`，每一项的 `reason=expired` 且 `count=1`，证明实际经过了全部三个 TTL 层级。
 
 `publisher-confirm` 只确认初始消息已被入口 Exchange 接收；测试最终从投递队列取得消息，才证明消息确实完成了全部 TTL 与 DLX 路径。
+
+## 同名路由键隔离
+
+`shouldIsolateImmediateAndDelayedMessagesWithIdenticalRoutingKeys` 先向 `1.1.1.orders` 发送零延迟消息，确认该队列收到 `immediate` 且 `orders` 为空。随后向 `orders` 批量发送零延迟的 `now` 和延迟 700ms 的 `later`，确认两条消息都到达，并检查 `1.1.1.orders` 无额外消息。两次反向检查各等待 300ms。手工观察时检查两个交换机上的绑定，路由键 `1.1.1.orders` 应只匹配各自的目标队列。

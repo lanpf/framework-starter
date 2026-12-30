@@ -13,7 +13,7 @@
 - **API-FACADE-INPUT-001** **[REQUIRED][TOPIC]** — Facade inputs implement `Request` and use complete immutable API command/query records independent of HTTP binding and header injection.
 - **API-FACADE-OUTPUT-001** **[REQUIRED][TOPIC]** — Facade outputs use `Result<T>` or paged `PageResult<T>`; use `Result<Void>` for no payload and `Result<List<T>>` for nonpaged collections.
 - **API-FACADE-RESULT-001** **[REQUIRED][TOPIC]** — Failed responses carry null data. Successful `PageResult` normalizes absent lists to empty. `Result` retains the payload reference. `PageResult` isolates list structure but shares elements. Apply the public exception conversion and collection ownership rules.
-- **API-EVENT-001** **[REQUIRED][TOPIC]** — API integration events implement `IntegrationEvent`; they may be mapped from domain events but must use distinct types.
+- **API-EVENT-001** **[REQUIRED][TOPIC]** — API events implement `IntegrationEvent<T>` and may map domain events and extend top-level metadata. Use independent API data types for events and business payloads, never domain events or entities.
 
 ## Domain
 

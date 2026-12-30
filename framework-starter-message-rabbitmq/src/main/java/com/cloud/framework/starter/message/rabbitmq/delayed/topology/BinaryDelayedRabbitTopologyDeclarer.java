@@ -2,6 +2,7 @@ package com.cloud.framework.starter.message.rabbitmq.delayed.topology;
 
 import com.cloud.framework.starter.message.rabbitmq.delayed.DelayedRabbitTopologyRegistry;
 import com.cloud.framework.starter.message.rabbitmq.delayed.support.DelayedRabbitMessageSupport;
+import com.cloud.framework.starter.message.rabbitmq.topology.RabbitTopologyRegistry;
 import lombok.RequiredArgsConstructor;
 import org.springframework.amqp.core.AmqpAdmin;
 import org.springframework.amqp.core.Binding;
@@ -10,9 +11,7 @@ import org.springframework.amqp.core.DirectExchange;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.QueueBuilder;
 import org.springframework.amqp.core.TopicExchange;
-import org.springframework.validation.annotation.Validated;
 
-@Validated
 @RequiredArgsConstructor
 public class BinaryDelayedRabbitTopologyDeclarer implements DelayedRabbitTopologyDeclarer {
 
@@ -30,6 +29,7 @@ public class BinaryDelayedRabbitTopologyDeclarer implements DelayedRabbitTopolog
                 false
         );
         this.amqpAdmin.declareExchange(deliveryExchange);
+        this.amqpAdmin.declareExchange(immediateDeliveryExchange());
         if (this.topologyRegistry.deadLetterEnabled()) {
             this.amqpAdmin.declareExchange(deliveryDeadLetterExchange());
         }
@@ -72,6 +72,7 @@ public class BinaryDelayedRabbitTopologyDeclarer implements DelayedRabbitTopolog
 
     @Override
     public void declare(String destination) {
+        RabbitTopologyRegistry.requireDestination(destination);
         QueueBuilder deliveryQueueBuilder = queueBuilder(DelayedRabbitMessageSupport.deliveryQueue(destination));
         if (this.topologyRegistry.deadLetterEnabled()) {
             deliveryQueueBuilder
@@ -88,7 +89,7 @@ public class BinaryDelayedRabbitTopologyDeclarer implements DelayedRabbitTopolog
                 false
         );
         Binding immediateDeliveryBinding = BindingBuilder.bind(deliveryQueue)
-                .to(deliveryExchange)
+                .to(immediateDeliveryExchange())
                 .with(DelayedRabbitMessageSupport.immediateDeliveryBindingKey(destination));
         this.amqpAdmin.declareBinding(immediateDeliveryBinding);
 
@@ -111,6 +112,10 @@ public class BinaryDelayedRabbitTopologyDeclarer implements DelayedRabbitTopolog
         this.amqpAdmin.declareQueue(queue);
         Binding binding = BindingBuilder.bind(queue).to(deliveryDeadLetterExchange()).with(destination);
         this.amqpAdmin.declareBinding(binding);
+    }
+
+    private DirectExchange immediateDeliveryExchange() {
+        return new DirectExchange(DelayedRabbitMessageSupport.immediateDeliveryExchange(), true, false);
     }
 
     private DirectExchange deliveryDeadLetterExchange() {

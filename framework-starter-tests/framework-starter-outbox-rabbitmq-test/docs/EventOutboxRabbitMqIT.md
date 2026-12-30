@@ -2,11 +2,13 @@
 
 ## 测试目标
 
+`shouldRejectUnconfirmedDirectPortInsteadOfUsingNoop` 移除发送确认配置，验证 direct 启动因模板确认模式错误而失败，防止误用 Noop。
+
 Direct Outbox 场景使用两个独立 Spring ApplicationContext 和同一个真实 RabbitMQ，验证以下行为。
 
 - `IntegrationEventOutbox` 装配为 `DirectIntegrationEventOutbox`。
 - `IntegrationEventPublisher` 装配为 `PartitionedIntegrationEventPublisher`。
-- 生产者使用 `publisher-confirm` 按输入顺序逐条确认 20 个事件。
+- 生产者使用 `publisher-confirm` 按输入顺序发送 20 个事件并等待整批确认。
 - 同一分区队列注册两个消费者时，只有一个 active consumer 消费全部消息。
 
 单独执行：
@@ -29,7 +31,11 @@ framework.rabbitmq.partitioned.destinations.event-outbox-other=1
 
 测试构造 20 个不同 `eventId` 的事件，使用相同的 `aggregateType=event-outbox-test` 和 `aggregateId=aggregate-1`，通过一次 `outbox.appendAll(events)` 发布。
 
-另一个场景 `shouldRouteMixedPublisherBatchAndPreserveWireIdentity` 在单个上下文直接调用通用发布器，一次提交两个目的地的事件。第一个队列的监听器只收到 `event-a`。测试从第二个队列读取原始消息，核对 `event-b` 的四个身份头、分区键和载荷中的 `occurredAt`，并检查发生时间未写入 Header。
+另一个场景 `shouldPreserveWireIdentityAcrossKeysAtOneDestination` 调用通用发布器，一次提交目的地均为 `event-outbox-other` 的两个事件。从队列读取两条原始消息，分别核对四个身份头、分区键 `a` 和 `b` 及正文的发生时间。
+
+`shouldSendExtractedBytesAndUseSourceForHeadersAndRouting` 通过注入的 `PartitionedOperations` 批量发送两条二进制消息。第一条核对非 JSON 字节、默认 `application/octet-stream` 及未设置的编码。第二条保留 JSON 原文中的中文、空白和小数精度，核对 AMQP 属性 `application/json` 和 `UTF-8`。两条分别检查来源标识头、分区键以及自定义头中没有重复内容属性或 Java 类型头。
+
+`shouldNotPublishFirstEventIfLastBodyCannotBeConverted` 在第二条事件的业务数据序列化时抛出异常，检查发布失败且第一条没有进入目标队列。
 
 ## 自动判定
 

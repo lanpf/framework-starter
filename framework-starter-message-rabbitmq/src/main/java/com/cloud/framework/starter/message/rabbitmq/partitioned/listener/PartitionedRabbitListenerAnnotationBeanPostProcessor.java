@@ -1,7 +1,8 @@
 package com.cloud.framework.starter.message.rabbitmq.partitioned.listener;
 
 import com.cloud.framework.kernel.error.FrameworkException;
-import com.cloud.framework.message.error.MessageError;
+import com.cloud.framework.starter.message.rabbitmq.internal.RabbitHandlerMethodFactory;
+import com.cloud.framework.starter.message.rabbitmq.internal.RabbitInitialization;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.PartitionedRabbitTopologyRegistry;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.support.PartitionedRabbitMessageSupport;
 import com.cloud.framework.starter.message.rabbitmq.topology.RabbitTopologyInitializer;
@@ -10,13 +11,14 @@ import lombok.RequiredArgsConstructor;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.listener.MethodRabbitListenerEndpoint;
-import org.springframework.amqp.rabbit.listener.adapter.AmqpMessageHandlerMethodFactory;
+import org.springframework.amqp.rabbit.listener.MessageListenerContainer;
 import org.springframework.amqp.rabbit.listener.RabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.listener.RabbitListenerEndpointRegistry;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.BeanFactoryAware;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.config.BeanPostProcessor;
@@ -30,11 +32,13 @@ import org.springframework.util.StringUtils;
 import org.springframework.validation.Validator;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.locks.Lock;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Slf4j
 @RequiredArgsConstructor
@@ -42,8 +46,6 @@ public class PartitionedRabbitListenerAnnotationBeanPostProcessor
         implements BeanPostProcessor, Ordered, BeanFactoryAware, SmartInitializingSingleton {
 
     public static final String PARTITIONED_CONTAINER_FACTORY_BEAN_NAME = "partitionedRabbitListenerContainerFactory";
-
-    private final Lock endpointRegistrarLock = new ReentrantLock();
 
     private final ObjectProvider<RabbitListenerEndpointRegistry> endpointRegistry;
 
@@ -59,11 +61,12 @@ public class PartitionedRabbitListenerAnnotationBeanPostProcessor
 
 
     private final ConcurrentMap<Class<?>, Map<Method, PartitionedRabbitListener>> annotatedMethodsCache = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, ListenerMetadata> metadataCache = new ConcurrentHashMap<>();
+    // 同一把锁决定目的地归属及由启动快照还是当前线程注册。锁内不解析 Bean 或调用注册表。
+    private final Map<String, ListenerMetadata> metadataCache = new HashMap<>();
+    private final RabbitInitialization startup = new RabbitInitialization();
+    private List<ListenerMetadata> startupListeners;
 
-    private volatile boolean registerImmediately;
-
-    private volatile MessageHandlerMethodFactory messageHandlerMethodFactory;
+    private final AtomicReference<MessageHandlerMethodFactory> messageHandlerMethodFactory = new AtomicReference<>();
 
     @Setter
     private BeanFactory beanFactory;
@@ -77,17 +80,47 @@ public class PartitionedRabbitListenerAnnotationBeanPostProcessor
     public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
         Class<?> targetClass = AopUtils.getTargetClass(bean);
         Map<Method, PartitionedRabbitListener> annotatedMethods = this.annotatedMethodsCache.computeIfAbsent(targetClass, this::buildListenerMethods);
-        annotatedMethods.forEach((method, annotation) -> processPartitionedRabbitListener(annotation, method, bean, beanName));
+        if (annotatedMethods.isEmpty()) {
+            return bean;
+        }
+        List<ListenerMetadata> listeners = new ArrayList<>();
+        annotatedMethods.forEach((method, annotation) -> listeners.add(metadata(annotation, method, bean, beanName)));
+        List<ListenerMetadata> immediate = new ArrayList<>();
+        List<ListenerMetadata> duplicates = new ArrayList<>();
+        synchronized (metadataCache) {
+            for (ListenerMetadata listener : listeners) {
+                if (metadataCache.putIfAbsent(listener.getDestination(), listener) != null) {
+                    duplicates.add(listener);
+                } else if (startupListeners != null) {
+                    immediate.add(listener);
+                }
+            }
+        }
+        for (ListenerMetadata duplicate : duplicates) {
+            log.warn("Ignored @PartitionedRabbitListener {}#{}: duplicate destination {}",
+                    beanName, duplicate.getMethod().getName(), duplicate.getDestination());
+        }
+        if (!immediate.isEmpty()) {
+            registerLateListeners(immediate);
+        }
         log.debug("Processed {} @PartitionedRabbitListener methods on bean '{}'", annotatedMethods.size(), beanName);
         return bean;
     }
 
     @Override
     public void afterSingletonsInstantiated() {
-        this.topologyInitializer.ifAvailable(RabbitTopologyInitializer::initialize);
-        this.metadataCache.values().forEach(this::registerListenerContainers);
-        this.registerImmediately = true;
-        this.annotatedMethodsCache.clear();
+        startup.run(() -> {
+            topologyInitializer.ifAvailable(RabbitTopologyInitializer::initialize);
+            synchronized (metadataCache) {
+                if (startupListeners == null) {
+                    startupListeners = List.copyOf(metadataCache.values());
+                }
+            }
+            for (ListenerMetadata listener : startupListeners) {
+                registerListenerContainers(listener, null);
+            }
+            annotatedMethodsCache.clear();
+        });
     }
 
     private Map<Method, PartitionedRabbitListener> buildListenerMethods(Class<?> targetClass) {
@@ -98,44 +131,54 @@ public class PartitionedRabbitListenerAnnotationBeanPostProcessor
         );
     }
 
-    private void processPartitionedRabbitListener(
+    private ListenerMetadata metadata(
             PartitionedRabbitListener annotation,
             Method method,
             Object bean,
             String beanName
     ) {
         validate(annotation, method);
-        ListenerMetadata metadata = new ListenerMetadata(
+        return new ListenerMetadata(
                 annotation.destination(),
                 resolveContainerFactoryName(annotation.containerFactory()),
                 beanName,
                 bean,
                 AopUtils.selectInvocableMethod(method, bean.getClass())
         );
+    }
 
-        ListenerMetadata existsMetadata = this.metadataCache.putIfAbsent(metadata.getDestination(), metadata);
-        if (existsMetadata == null) {
-            if (this.registerImmediately) {
-                registerListenerContainers(metadata);
+    // 延迟 Bean 创建失败时 Spring 可能丢弃实例，不能让已启动的分区继续引用它。
+    private void registerLateListeners(List<ListenerMetadata> listeners) {
+        List<Registration> created = new ArrayList<>();
+        try {
+            for (ListenerMetadata listener : listeners) {
+                registerListenerContainers(listener, created);
             }
-            return;
-        }
-
-        log.warn(
-                "Ignored @PartitionedRabbitListener {}#{}: same destination as {}#{}, only the first one will be registered",
-                metadata.getBeanName(),
-                metadata.getMethod().getName(),
-                existsMetadata.getBeanName(),
-                existsMetadata.getMethod().getName());
-    }
-
-    private void registerListenerContainers(ListenerMetadata metadata) {
-        for (int index = 0; index < this.topologyRegistry.getObject().partitions(metadata.getDestination()); index++) {
-            registerListenerContainer(metadata, index);
+        } catch (RuntimeException | Error failure) {
+            for (int i = created.size() - 1; i >= 0; i--) {
+                created.get(i).release(failure);
+            }
+            synchronized (metadataCache) {
+                for (ListenerMetadata listener : listeners) {
+                    metadataCache.remove(listener.getDestination(), listener);
+                }
+            }
+            throw failure;
         }
     }
 
-    private void registerListenerContainer(ListenerMetadata metadata, Integer index) {
+    private void registerListenerContainers(ListenerMetadata metadata, List<Registration> created) {
+        int partitions = topologyRegistry.getObject().partitions(metadata.getDestination());
+        while (metadata.nextPartition < partitions) {
+            Registration registration = registerListenerContainer(metadata, metadata.nextPartition);
+            if (created != null) {
+                created.add(registration);
+            }
+            metadata.nextPartition++;
+        }
+    }
+
+    private Registration registerListenerContainer(ListenerMetadata metadata, int index) {
         MethodRabbitListenerEndpoint endpoint = new MethodRabbitListenerEndpoint();
         endpoint.setMethod(metadata.getMethod());
         endpoint.setBean(metadata.getBean());
@@ -144,22 +187,63 @@ public class PartitionedRabbitListenerAnnotationBeanPostProcessor
         endpoint.setBeanFactory(this.beanFactory);
         endpoint.setQueueNames(PartitionedRabbitMessageSupport.queue(metadata.getDestination(), index));
 
-        this.endpointRegistrarLock.lock();
+        RabbitListenerEndpointRegistry registry = endpointRegistry.getObject();
+        RabbitListenerContainerFactory<?> factory = resolveContainerFactory(metadata.getContainerFactoryBeanName());
+        Registration registration = new Registration(registry, endpoint.getId());
         try {
-            this.endpointRegistry.getObject().registerListenerContainer(
-                    endpoint,
-                    resolveContainerFactory(metadata.getContainerFactoryBeanName()),
-                    true
-            );
-        } finally {
-            this.endpointRegistrarLock.unlock();
+            registry.registerListenerContainer(endpoint, target -> {
+                registration.container = factory.createListenerContainer(target);
+                return registration.container;
+            }, true);
+            return registration;
+        } catch (RuntimeException | Error failure) {
+            registration.release(failure);
+            throw failure;
+        }
+    }
+
+    // Spring 可能先登记容器再启动。仅清理本次工厂创建的实例，保留原始注册异常。
+    @RequiredArgsConstructor
+    private static final class Registration {
+        private final RabbitListenerEndpointRegistry registry;
+        private final String id;
+        private MessageListenerContainer container;
+
+        void release(Throwable failure) {
+            if (container == null) {
+                return;
+            }
+            try {
+                if (registry.getListenerContainer(id) == container) {
+                    registry.unregisterListenerContainer(id);
+                }
+            } catch (RuntimeException cleanup) {
+                suppress(failure, cleanup);
+            }
+            try {
+                container.stop();
+            } catch (RuntimeException cleanup) {
+                suppress(failure, cleanup);
+            }
+            if (container instanceof DisposableBean disposable) {
+                try {
+                    disposable.destroy();
+                } catch (Exception cleanup) {
+                    suppress(failure, cleanup);
+                }
+            }
+        }
+
+        private static void suppress(Throwable failure, Exception cleanup) {
+            if (failure != cleanup) {
+                failure.addSuppressed(cleanup);
+            }
         }
     }
 
     private void validate(PartitionedRabbitListener annotation, Method method) {
         if (!StringUtils.hasText(annotation.destination())) {
-            throw new FrameworkException(
-                    MessageError.CONFIGURATION_INVALID,
+            throw FrameworkException.configurationInvalid(
                     "@PartitionedRabbitListener destination must not be blank on " + method
             );
         }
@@ -178,29 +262,22 @@ public class PartitionedRabbitListenerAnnotationBeanPostProcessor
             return this.beanFactory.getBean(containerFactoryBeanName, RabbitListenerContainerFactory.class);
         }
 
-        throw new FrameworkException(
-                MessageError.CONFIGURATION_INVALID,
+        throw FrameworkException.dependencyMissing(
                 "No partitioned RabbitListenerContainerFactory available for " + containerFactoryBeanName
         );
     }
 
     private MessageHandlerMethodFactory messageHandlerMethodFactory() {
-        MessageHandlerMethodFactory factory = this.messageHandlerMethodFactory;
+        MessageHandlerMethodFactory factory = this.messageHandlerMethodFactory.get();
         if (factory != null) {
             return factory;
         }
-        synchronized (this) {
-            if (this.messageHandlerMethodFactory == null) {
-                AmqpMessageHandlerMethodFactory defaultFactory = new AmqpMessageHandlerMethodFactory();
-                defaultFactory.setBeanFactory(this.beanFactory);
-                this.messageConverter.ifAvailable(defaultFactory::setMessageConverter);
-                this.conversionService.ifUnique(defaultFactory::setConversionService);
-                this.validator.ifUnique(defaultFactory::setValidator);
-                defaultFactory.afterPropertiesSet();
-                this.messageHandlerMethodFactory = defaultFactory;
-            }
-            return this.messageHandlerMethodFactory;
-        }
+        RabbitHandlerMethodFactory candidate = new RabbitHandlerMethodFactory(
+                beanFactory, messageConverter, conversionService);
+        this.validator.ifUnique(candidate::setValidator);
+        candidate.afterPropertiesSet();
+        MessageHandlerMethodFactory existing = this.messageHandlerMethodFactory.compareAndExchange(null, candidate);
+        return existing == null ? candidate : existing;
     }
 
     private String getEndpointId(ListenerMetadata metadata, Integer index) {
@@ -219,5 +296,8 @@ public class PartitionedRabbitListenerAnnotationBeanPostProcessor
         private final Object bean;
 
         private final Method method;
+
+        // 单个注册者维护进度，启动失败重试从首个未完成分区继续。
+        private int nextPartition;
     }
 }

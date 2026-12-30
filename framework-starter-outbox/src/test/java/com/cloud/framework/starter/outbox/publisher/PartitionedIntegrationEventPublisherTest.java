@@ -1,94 +1,87 @@
 package com.cloud.framework.starter.outbox.publisher;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.mock;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
-import static org.mockito.Mockito.verifyNoInteractions;
 
-import com.cloud.framework.kernel.error.FrameworkError;
-import com.cloud.framework.kernel.error.FrameworkException;
 import com.cloud.framework.message.PartitionedOperations;
+import com.cloud.framework.message.integration.DefaultIntegrationEvent;
 import com.cloud.framework.message.integration.IntegrationEvent;
+import com.cloud.framework.message.integration.IntegrationEventHeaders;
 import com.cloud.framework.starter.outbox.TestIntegrationEvent;
 import java.time.Instant;
-import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 import org.junit.jupiter.api.Test;
-import org.mockito.InOrder;
 
 class PartitionedIntegrationEventPublisherTest {
+    private final IntegrationEvent<?> first = new TestIntegrationEvent("first", Instant.EPOCH, "person", "1");
+    private final IntegrationEvent<?> second =
+            new DefaultIntegrationEvent<>("second", "changed", Instant.EPOCH, "person", "2", 42);
+    private final List<IntegrationEvent<?>> events = List.of(first, second);
+
     @Test
-    void shouldSendInInputOrderAcrossDestinationsWithoutRegrouping() {
-        PartitionedOperations operations = mock(PartitionedOperations.class);
-        PartitionedIntegrationEventPublisher publisher = new PartitionedIntegrationEventPublisher(operations);
-        IntegrationEvent first = event("person", "1");
-        IntegrationEvent second = event("team", "2");
-        IntegrationEvent third = event("person", "3");
-
-        publisher.publishAll(List.of(first, second, third));
-
-        InOrder order = inOrder(operations);
-        order.verify(operations).convertAndSendBatch(eq("person"), eq(List.of(first)), any(), any());
-        order.verify(operations).convertAndSendBatch(eq("team"), eq(List.of(second)), any(), any());
-        order.verify(operations).convertAndSendBatch(eq("person"), eq(List.of(third)), any(), any());
-        verifyNoMoreInteractions(operations);
+    void shouldExtractWholeEventsAndUseEachOriginalIdentity() {
+        var operations = new CapturingOperations();
+        var publisher = new PartitionedIntegrationEventPublisher(operations);
+        publisher.publish(first);
+        publisher.publishAll(events);
+        assertThat(operations.singleCalls).isOne();
+        assertThat(operations.batchCalls).isOne();
     }
 
     @Test
-    void shouldPropagateTheFirstSendFailureAndReplayWithOriginalIdentities() {
+    void shouldPropagateBatchFailureAndAllowExplicitReplayOfTheWholeBatch() {
         PartitionedOperations operations = mock(PartitionedOperations.class);
-        PartitionedIntegrationEventPublisher publisher = new PartitionedIntegrationEventPublisher(operations);
-        IntegrationEvent first = event("person", "1");
-        IntegrationEvent second = event("person", "2");
-        IntegrationEvent third = event("team", "3");
-        List<IntegrationEvent> events = List.of(first, second, third);
-        IllegalStateException failure = new IllegalStateException("Confirm failed");
+        var publisher = new PartitionedIntegrationEventPublisher(operations);
+        var failure = new IllegalStateException("Confirm failed");
         doThrow(failure).doNothing().when(operations)
-                .convertAndSendBatch(eq("person"), eq(List.of(second)), any(), any());
+                .convertAndSendBatch(eq("person"), same(events), any(), any(), any());
 
         assertThatThrownBy(() -> publisher.publishAll(events)).isSameAs(failure);
-
-        InOrder order = inOrder(operations);
-        order.verify(operations).convertAndSendBatch(eq("person"), eq(List.of(first)), any(), any());
-        order.verify(operations).convertAndSendBatch(eq("person"), eq(List.of(second)), any(), any());
+        verify(operations).convertAndSendBatch(eq("person"), same(events), any(), any(), any());
         verifyNoMoreInteractions(operations);
 
         publisher.publishAll(events);
-        order.verify(operations).convertAndSendBatch(eq("person"), eq(List.of(first)), any(), any());
-        order.verify(operations).convertAndSendBatch(eq("person"), eq(List.of(second)), any(), any());
-        order.verify(operations).convertAndSendBatch(eq("team"), eq(List.of(third)), any(), any());
+        verify(operations, times(2)).convertAndSendBatch(eq("person"), same(events), any(), any(), any());
         verifyNoMoreInteractions(operations);
     }
 
-    @Test
-    void shouldRejectInvalidEventsBeforeCallingTheMessagePort() {
-        PartitionedOperations operations = mock(PartitionedOperations.class);
-        PartitionedIntegrationEventPublisher publisher = new PartitionedIntegrationEventPublisher(operations);
+    private class CapturingOperations implements PartitionedOperations {
+        private int singleCalls;
+        private int batchCalls;
 
-        assertThatThrownBy(() -> publisher.publish(null))
-                .isInstanceOf(FrameworkException.class)
-                .hasFieldOrPropertyWithValue("errorCode", FrameworkError.ILLEGAL_ARGUMENT.errorCode());
-        assertThatThrownBy(() -> publisher.publishAll(List.of()))
-                .isInstanceOf(FrameworkException.class)
-                .hasFieldOrPropertyWithValue("errorCode", FrameworkError.ILLEGAL_ARGUMENT.errorCode());
-        assertThatThrownBy(() -> publisher.publishAll(Arrays.asList(event("person", "1"), null)))
-                .isInstanceOf(FrameworkException.class)
-                .hasFieldOrPropertyWithValue("errorCode", FrameworkError.ILLEGAL_ARGUMENT.errorCode());
+        @Override
+        public <T> void convertAndSend(String destination, T source, Function<? super T, ?> payloadSupplier,
+                Function<? super T, Map<String, Object>> headersSupplier, Function<? super T, ?> partitionArgSupplier) {
+            singleCalls++;
+            assertThat(destination).isEqualTo("person");
+            assertThat(payloadSupplier.apply(source)).isSameAs(first);
+            assertThat(headersSupplier.apply(source)).isEqualTo(IntegrationEventHeaders.from(first));
+            assertThat(partitionArgSupplier.apply(source)).isEqualTo(first.aggregateId());
+        }
 
-        IntegrationEvent invalid = new TestIntegrationEvent("e2", null, "person", "2");
-        assertThatThrownBy(() -> publisher.publish(invalid)).isInstanceOf(FrameworkException.class);
-        assertThatThrownBy(() -> publisher.publishAll(List.of(event("person", "1"), invalid)))
-                .isInstanceOf(FrameworkException.class)
-                .hasFieldOrPropertyWithValue("errorCode", FrameworkError.ILLEGAL_ARGUMENT.errorCode());
-
-        verifyNoInteractions(operations);
-    }
-
-    private IntegrationEvent event(String aggregateType, String aggregateId) {
-        return new TestIntegrationEvent("event-" + aggregateId, Instant.EPOCH, aggregateType, aggregateId);
+        @Override
+        public <T> void convertAndSendBatch(String destination, List<T> sources, Function<? super T, ?> payloadSupplier,
+                Function<? super T, Map<String, Object>> headersSupplier, Function<? super T, ?> partitionArgSupplier) {
+            batchCalls++;
+            assertThat(destination).isEqualTo("person");
+            assertThat(sources).isSameAs(events);
+            for (int index = 0; index < sources.size(); index++) {
+                T source = sources.get(index);
+                IntegrationEvent<?> expected = events.get(index);
+                assertThat(payloadSupplier.apply(source)).isSameAs(expected);
+                assertThat(headersSupplier.apply(source)).isEqualTo(IntegrationEventHeaders.from(expected));
+                assertThat(partitionArgSupplier.apply(source)).isEqualTo(expected.aggregateId());
+            }
+        }
     }
 }

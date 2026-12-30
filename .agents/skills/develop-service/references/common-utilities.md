@@ -9,3 +9,11 @@
 - **JAVA-UTILITY-004** **[REQUIRED][BASELINE]** — A module decoupled from Spring must not add Spring Framework only for utility methods.
 - **JAVA-UTILITY-006** **[REQUIRED][BASELINE]** — Reuse a semantics-matching utility already provided by existing dependencies instead of reimplementing it.
 - **JAVA-SIMPLE-PREDICATE-DEPENDENCY-001** **[REQUIRED][BASELINE]** — Do not introduce a dependency or general-purpose wrapper merely to avoid direct JDK API use for simple string or collection predicates.
+
+## Spring bean lifecycle
+
+- **SPRING-BEAN-OWNERSHIP-001** **[REQUIRED][TOPIC]** — Obtain managed components through the container. Inject required collaborators through constructors into final fields. Business code must not construct managed components. Entities, values, DTOs, events, payloads, standalone algorithms and unmanaged helpers can be created directly.
+- **SPRING-BEAN-CREATION-001** **[REQUIRED][TOPIC]** — Restrict explicit construction of managed components to `@Bean` configuration, bean factories or designated composition roots. Register the result with the container.
+- **SPRING-BEAN-PROXY-001** **[REQUIRED][TOPIC]** — Calls relying on transaction, method validation or audit advice must cross an effective proxy. Do not rely on self-invocation, direct target calls or non-interceptable methods.
+- **SPRING-BEAN-VISIBILITY-001** **[DEFAULT][TOPIC]** — Limit visibility of internal implementations and constructors where compatible with assembly, proxying and extension contracts.
+- **SPRING-BEAN-ARCHITECTURE-001** **[DEFAULT][TOPIC]** — Prefer architecture tests or static checks for unauthorized construction and proxy bypasses. Distinguish valid assembly, unmanaged objects and isolated logic tests.

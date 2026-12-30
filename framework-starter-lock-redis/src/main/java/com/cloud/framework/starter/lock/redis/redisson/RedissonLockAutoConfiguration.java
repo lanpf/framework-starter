@@ -5,7 +5,6 @@ import com.cloud.framework.core.naming.NamespacedResourceNameResolver;
 import com.cloud.framework.core.naming.ResourceNameResolver;
 import com.cloud.framework.kernel.error.FrameworkException;
 import com.cloud.framework.lock.LockProvider;
-import com.cloud.framework.lock.error.LockError;
 import com.cloud.framework.starter.lock.redis.RedisLockProperties;
 import org.redisson.api.RedissonClient;
 import org.redisson.spring.starter.RedissonAutoConfigurationCustomizer;
@@ -54,10 +53,8 @@ public class RedissonLockAutoConfiguration {
         long watchdogTimeout = redissonClient.getConfig().getLockWatchdogTimeout();
         long leaseTime = properties.getLeaseTime().toMillis();
         if (watchdogTimeout != leaseTime) {
-            throw new FrameworkException(
-                    LockError.CONFIGURATION_INVALID,
-                    "Redisson lockWatchdogTimeout must match framework.lock.redis.lease-time"
-            );
+            throw FrameworkException.configurationInvalid(
+                    "Redisson lockWatchdogTimeout must match framework.lock.redis.lease-time");
         }
     }
 }

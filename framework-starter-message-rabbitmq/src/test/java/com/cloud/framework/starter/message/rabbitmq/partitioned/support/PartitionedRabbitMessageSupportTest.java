@@ -13,6 +13,17 @@ import org.springframework.amqp.core.MessagePostProcessor;
 
 class PartitionedRabbitMessageSupportTest {
     @Test
+    void shouldCapturePartitionKeyBeforeReusingArgumentMap() {
+        Map<String, Object> argument = new LinkedHashMap<>();
+        argument.put(MessageHeaders.PARTITION_KEY, "first");
+        MessagePostProcessor processor = PartitionedRabbitMessageSupport.partitionHeaderPostProcessor(null, argument);
+        argument.put(MessageHeaders.PARTITION_KEY, "second");
+
+        Message message = processor.postProcessMessage(new Message(new byte[0]));
+        assertThat(message.getMessageProperties().getHeaders()).containsEntry(MessageHeaders.PARTITION_KEY, "first");
+    }
+
+    @Test
     void shouldSnapshotHeadersBeforeCallbackExecution() {
         Map<String, Object> headers = new LinkedHashMap<>(Map.of("x-source", "original", "x-removed", "retained"));
         MessagePostProcessor processor = PartitionedRabbitMessageSupport.partitionHeaderPostProcessor(headers, "partition-a");

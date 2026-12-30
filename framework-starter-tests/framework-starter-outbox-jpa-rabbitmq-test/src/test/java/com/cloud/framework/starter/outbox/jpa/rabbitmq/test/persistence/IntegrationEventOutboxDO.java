@@ -6,6 +6,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
+import jakarta.persistence.Lob;
 import java.time.Instant;
 import lombok.Getter;
 import lombok.Setter;
@@ -19,8 +20,6 @@ public class IntegrationEventOutboxDO {
 
     private String eventType;
 
-    private String eventClassName;
-
     private String batchId;
 
     private Integer batchSequence;
@@ -32,6 +31,7 @@ public class IntegrationEventOutboxDO {
     @Column(columnDefinition = "timestamp(9) with time zone")
     private Instant occurredAt;
 
+    @Lob
     private String payload;
 
     @Enumerated(EnumType.STRING)

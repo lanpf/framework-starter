@@ -6,4 +6,4 @@
 mvn -Pintegration-tests -pl :framework-starter-audit-actuator-test -am verify
 ```
 
-测试运行 Spring AOP、Actuator 内存仓库、H2 独立事务交接、Micrometer 和 Logback，无需 Docker。预期 [MethodAuditIT](docs/MethodAuditIT.md) 的 14 项全部通过，报告见本模块 `target/failsafe-reports/`。
+测试运行 Spring AOP、Actuator 内存仓库、Micrometer 简单注册表、H2 内存数据库、MockMvc、WebTestClient 和 Logback，无需 Docker。预期 [MethodAuditIT](docs/MethodAuditIT.md) 的 24 项、[AuditAtomicityIT](docs/AuditAtomicityIT.md) 的 10 项、[AuditDiagnosticsIT](docs/AuditDiagnosticsIT.md) 的 13 项、[AuditAutoConfigurationIT](docs/AuditAutoConfigurationIT.md) 的 6 项及 [AuditResolutionIT](docs/AuditResolutionIT.md) 的 7 项全部通过，报告见本模块 `target/failsafe-reports/`。

@@ -1,7 +1,11 @@
 package com.cloud.framework.starter.message.rabbitmq.partitioned;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import com.cloud.framework.kernel.error.FrameworkException;
 import com.cloud.framework.message.support.ConsistentHashMessageQueueSelector;
 import com.cloud.framework.message.support.HashMessageQueueSelector;
 import com.cloud.framework.message.support.MessageQueueSelector;
@@ -10,18 +14,21 @@ import com.cloud.framework.starter.message.rabbitmq.partitioned.template.Partiti
 import com.cloud.framework.starter.message.rabbitmq.partitioned.topology.PartitionedRabbitTopologyDeclarer;
 import com.cloud.framework.starter.message.rabbitmq.reliability.RabbitPublisherConfirm;
 import com.cloud.framework.starter.message.rabbitmq.topology.RabbitTopologyInitializer;
+import jakarta.validation.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
+import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
-import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.autoconfigure.validation.ValidationAutoConfiguration;
 import org.springframework.boot.test.context.FilteredClassLoader;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 class PartitionedRabbitAutoConfigurationTest {
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
-            .withConfiguration(AutoConfigurations.of(PartitionedRabbitAutoConfiguration.class));
+            .withConfiguration(AutoConfigurations.of(PartitionedRabbitAutoConfiguration.class, ValidationAutoConfiguration.class));
 
     @Test
     void shouldUseHashSelectorByDefault() {
@@ -48,6 +55,8 @@ class PartitionedRabbitAutoConfigurationTest {
                 .withPropertyValues("framework.rabbitmq.partitioned.selector.algorithm=consistent-hash")
                 .run(context -> {
                     assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure()).rootCause()
+                            .isInstanceOf(FrameworkException.class).hasFieldOrPropertyWithValue("errorCode", "100003");
                     assertThat(context.getStartupFailure())
                             .hasRootCauseMessage(
                                     "Rabbit partitioned consistent-hash selector requires Guava "
@@ -76,18 +85,105 @@ class PartitionedRabbitAutoConfigurationTest {
                 .run(context -> assertThat(context).doesNotHaveBean(MessageQueueSelector.class));
     }
 
-    @Test
-    void shouldNotConfigureTemplateWithoutPublisherConfirm() {
-        this.contextRunner
-                .withUserConfiguration(RabbitTemplateConfiguration.class)
-                .run(context -> assertThat(context).doesNotHaveBean(PartitionedRabbitTemplate.class));
+    private ApplicationContextRunner producer(RabbitMessageProperties.ProducerReliabilityMode mode) {
+        var properties = new RabbitMessageProperties();
+        properties.getProducer().setReliabilityMode(mode);
+        return contextRunner.withBean(RabbitPublisherConfirm.class, () -> new RabbitPublisherConfirm(properties));
+    }
+
+    private static RabbitTemplate template(boolean returns) {
+        ConnectionFactory factory = mock(ConnectionFactory.class);
+        when(factory.isPublisherConfirms()).thenReturn(true);
+        when(factory.isPublisherReturns()).thenReturn(returns);
+        RabbitTemplate rabbit = new RabbitTemplate(factory);
+        rabbit.setMandatory(true);
+        return rabbit;
     }
 
     @Test
-    void shouldConfigureTemplateWhenRequiredBeansExist() {
-        this.contextRunner
-                .withUserConfiguration(RabbitTemplateConfiguration.class, PublisherConfirmAutoConfiguration.class)
-                .run(context -> assertThat(context).hasSingleBean(PartitionedRabbitTemplate.class));
+    void shouldSkipTemplatesWhenSendDependenciesAreMissing() {
+        producer(null).run(context -> assertThat(context).doesNotHaveBean(PartitionedRabbitTemplate.class));
+        contextRunner.withBean(RabbitTemplate.class, () -> template(true))
+                .run(context -> assertThat(context).doesNotHaveBean(PartitionedRabbitTemplate.class));
+    }
+
+    private static void assertRejectedOnDemand(ApplicationContextRunner runner, String reason) {
+        runner.run(context -> {
+            assertThat(context).hasNotFailed();
+            String[] names = context.getBeanNamesForType(PartitionedRabbitTemplate.class);
+            assertThat(names).hasSize(1);
+            assertThat(context.getBeanFactory().containsSingleton(names[0])).isFalse();
+            assertThatThrownBy(() -> context.getBean(PartitionedRabbitTemplate.class))
+                    .hasStackTraceContaining(reason).rootCause()
+                    .isInstanceOf(FrameworkException.class).hasFieldOrPropertyWithValue("errorCode", "100004");
+        });
+    }
+
+    @Test
+    void shouldCheckValidationOnlyWhenResolvingTheLazySender() {
+        var properties = new RabbitMessageProperties();
+        properties.getProducer().setReliabilityMode(RabbitMessageProperties.ProducerReliabilityMode.PUBLISHER_CONFIRM);
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(PartitionedRabbitAutoConfiguration.class))
+                .withBean(RabbitPublisherConfirm.class, () -> new RabbitPublisherConfirm(properties))
+                .withBean(RabbitTemplate.class, () -> template(true))
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThatThrownBy(() -> context.getBean(PartitionedRabbitTemplate.class))
+                            .rootCause().isInstanceOf(FrameworkException.class)
+                            .hasFieldOrPropertyWithValue("errorCode", "100003");
+                });
+    }
+
+    @Test
+    void shouldRejectInvalidSelectorResultsBeforeSending() {
+        for (Integer index : new Integer[]{null, -1, 2}) {
+            producer(RabbitMessageProperties.ProducerReliabilityMode.PUBLISHER_CONFIRM)
+                    .withPropertyValues("framework.rabbitmq.partitioned.destinations.orders=2")
+                    .withBean(RabbitTemplate.class, () -> template(true))
+                    .withBean(MessageQueueSelector.class, () -> (count, key) -> index)
+                    .run(context -> {
+                        PartitionedRabbitTemplate sender = context.getBean(PartitionedRabbitTemplate.class);
+                        assertThatThrownBy(() -> sender.convertAndSend("orders", "item", item -> item))
+                                .isInstanceOf(FrameworkException.class).hasFieldOrPropertyWithValue("errorCode", "100002");
+                    });
+        }
+    }
+
+    @Test
+    void shouldRejectIncompatiblePublisherConnectionAndTransactedTemplate() {
+        var runner = producer(RabbitMessageProperties.ProducerReliabilityMode.PUBLISHER_CONFIRM);
+        RabbitTemplate transacted = template(true);
+        transacted.setChannelTransacted(true);
+        assertRejectedOnDemand(runner.withBean(RabbitTemplate.class, () -> transacted), "non-transactional");
+        RabbitTemplate dedicated = template(true);
+        dedicated.setUsePublisherConnection(true);
+        when(dedicated.getConnectionFactory().getPublisherConnectionFactory()).thenReturn(mock(ConnectionFactory.class));
+        assertRejectedOnDemand(runner.withBean(RabbitTemplate.class, () -> dedicated), "correlated confirms");
+    }
+
+    @Test
+    void shouldRequireConfirmedModeOnDemandForBothRoutingStrategies() {
+        for (String route : new String[]{"selector", "consistent-hash-plugin"}) {
+            String setting = "framework.rabbitmq.partitioned.routing-mode=" + route;
+            for (var mode : new RabbitMessageProperties.ProducerReliabilityMode[]{
+                    null, RabbitMessageProperties.ProducerReliabilityMode.TRANSACTION}) {
+                assertRejectedOnDemand(producer(mode).withPropertyValues(setting)
+                        .withBean(RabbitTemplate.class, () -> template(true)), "publisher-confirm");
+            }
+            var runner = producer(RabbitMessageProperties.ProducerReliabilityMode.PUBLISHER_CONFIRM)
+                    .withPropertyValues(setting);
+            assertRejectedOnDemand(runner.withBean(RabbitTemplate.class, () -> template(false)), "correlated confirms");
+            runner.withBean(RabbitTemplate.class, () -> template(true)).run(context -> {
+                String[] names = context.getBeanNamesForType(PartitionedRabbitTemplate.class);
+                assertThat(names).hasSize(1);
+                assertThat(context.getBeanFactory().containsSingleton(names[0])).isFalse();
+                PartitionedRabbitTemplate sender = context.getBean(PartitionedRabbitTemplate.class);
+                assertThat(sender).isSameAs(context.getBean(names[0]));
+                assertThatThrownBy(() -> sender.convertAndSend(" ", "item", item -> item))
+                        .isInstanceOf(ConstraintViolationException.class);
+            });
+        }
     }
 
     @Test
@@ -109,37 +205,12 @@ class PartitionedRabbitAutoConfigurationTest {
     }
 
     @Configuration(proxyBeanMethods = false)
-    static class RabbitTemplateConfiguration {
-
-        @Bean
-        RabbitTemplate rabbitTemplate() {
-            return new TestRabbitTemplate();
-        }
-    }
-
-    @Configuration(proxyBeanMethods = false)
-    static class PublisherConfirmAutoConfiguration {
-
-        @Bean
-        RabbitPublisherConfirm rabbitPublisherConfirm() {
-            return new RabbitPublisherConfirm(new RabbitMessageProperties());
-        }
-    }
-
-    @Configuration(proxyBeanMethods = false)
     static class CustomTopologyDeclarerConfiguration {
 
         @Bean
         PartitionedRabbitTopologyDeclarer customPartitionedRabbitTopologyDeclarer() {
             return destination -> {
             };
-        }
-    }
-
-    static class TestRabbitTemplate extends RabbitTemplate {
-
-        @Override
-        public void afterPropertiesSet() {
         }
     }
 }

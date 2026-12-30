@@ -1,6 +1,6 @@
 # RabbitMQ Delayed 集成测试
 
-本模块使用真实 RabbitMQ 验证二进制分层 TTL 与 DLX 延迟消息能力。
+本模块使用真实 RabbitMQ 验证二进制分层 TTL、DLX 延迟投递和同名路由键的双向隔离。
 
 ## 环境要求
 
@@ -21,7 +21,7 @@ mvn -Pintegration-tests verify -pl :framework-starter-message-rabbitmq-delayed-t
 预期结果：
 
 ```text
-Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 2, Failures: 0, Errors: 0, Skipped: 0
 ```
 
 测试报告位于 `target/failsafe-reports/`。

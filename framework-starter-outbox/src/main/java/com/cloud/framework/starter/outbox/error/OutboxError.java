@@ -6,10 +6,7 @@ import com.cloud.framework.kernel.error.ErrorCodeRange;
 import com.cloud.framework.kernel.error.TechError;
 
 public enum OutboxError implements TechError {
-    SERIALIZATION_FAILED(500, "Outbox event serialization failed"),
-    DESERIALIZATION_FAILED(501, "Outbox event deserialization failed"),
-    BATCH_AGGREGATE_MISMATCH(502, "Outbox batch contains multiple aggregates"),
-    STATE_UPDATE_FAILED(503, "Outbox state update failed");
+    ENVELOPE_INVALID(500, "Outbox envelope is invalid");
 
     private static final ErrorCodePrefix PREFIX = new ErrorCodePrefix(ErrorCodeNamespace.FRAMEWORK, 0);
 

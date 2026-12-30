@@ -1,82 +1,82 @@
 package com.cloud.framework.starter.outbox;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
-import com.cloud.framework.kernel.error.FrameworkError;
-import com.cloud.framework.kernel.error.FrameworkException;
+import com.cloud.framework.message.integration.DefaultIntegrationEvent;
 import com.cloud.framework.message.integration.IntegrationEvent;
 import com.cloud.framework.message.integration.IntegrationEventOutbox;
 import com.cloud.framework.message.integration.IntegrationEventPublisher;
-import com.cloud.framework.starter.outbox.direct.DirectIntegrationEventOutbox;
-import com.cloud.framework.starter.outbox.error.OutboxError;
-import com.cloud.framework.starter.outbox.persistence.IntegrationEventOutboxEnvelopePersistenceMapper;
-import com.cloud.framework.starter.outbox.persistence.IntegrationEventOutboxEnvelopePersistenceRepository;
-import com.cloud.framework.starter.outbox.publisher.NoopIntegrationEventPublisher;
-import com.cloud.framework.starter.outbox.reliable.ReliableIntegrationEventOutbox;
+import com.cloud.framework.starter.outbox.persistence.IntegrationEventOutboxRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.validation.ConstraintViolationException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
-import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.autoconfigure.validation.ValidationAutoConfiguration;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 class OutboxBatchValidationTest {
-    private final IntegrationEventPublisher publisher = mock(IntegrationEventPublisher.class);
-    private final IntegrationEventOutboxEnvelopePersistenceRepository repository =
-            mock(IntegrationEventOutboxEnvelopePersistenceRepository.class);
-    private final IntegrationEventOutboxEnvelopePersistenceMapper mapper =
-            mock(IntegrationEventOutboxEnvelopePersistenceMapper.class);
-    private final ApplicationEventPublisher signals = mock(ApplicationEventPublisher.class);
-    private final IntegrationEventOutbox direct = new DirectIntegrationEventOutbox(publisher);
-    private final IntegrationEventOutbox reliable =
-            new ReliableIntegrationEventOutbox(repository, mapper, signals, Clock.systemUTC());
-    private final IntegrationEvent first = new TestIntegrationEvent("e1", Instant.EPOCH, "person", "1");
+    private final ApplicationContextRunner runner = new ApplicationContextRunner().withConfiguration(
+            AutoConfigurations.of(ValidationAutoConfiguration.class, IntegrationEventOutboxAutoConfiguration.class));
+    private final IntegrationEvent<?> first = new TestIntegrationEvent("e1", Instant.EPOCH, "person", "1");
 
     @Test
-    void shouldRejectIncompleteBatchesBeforeAnySideEffect() {
-        String invalid = FrameworkError.ILLEGAL_ARGUMENT.errorCode();
-        assertRejected(null, invalid);
-        assertRejected(List.of(), invalid);
-        assertRejected(Arrays.asList(first, null), invalid);
-        assertRejected(List.of(first, new TestIntegrationEvent(" ", Instant.EPOCH, "person", "1")), invalid);
-        assertRejected(List.of(first, new TestIntegrationEvent("e2", " ", Instant.EPOCH, "person", "1")), invalid);
-        assertRejected(List.of(first, new TestIntegrationEvent("e2", null, "person", "1")), invalid);
-        assertRejected(List.of(first, new TestIntegrationEvent("e2", Instant.EPOCH, "", "1")), invalid);
-        assertRejected(List.of(first, new TestIntegrationEvent("e2", Instant.EPOCH, "person", null)), invalid);
-    }
-
-    @Test
-    void shouldRejectDifferentAggregateTypesOrIdsInBothModes() {
-        String mismatch = OutboxError.BATCH_AGGREGATE_MISMATCH.errorCode();
-        assertRejected(List.of(first, new TestIntegrationEvent("e2", Instant.EPOCH, "team", "1")), mismatch);
-        assertRejected(List.of(first, new TestIntegrationEvent("e2", Instant.EPOCH, "person", "2")), mismatch);
-    }
-
-    @Test
-    void shouldForwardValidDirectBatchInInputOrder() {
-        List<IntegrationEvent> events = List.of(first, new TestIntegrationEvent("e2", Instant.EPOCH, "person", "1"));
-        direct.appendAll(events);
-        verify(publisher).publishAll(events);
+    void shouldValidateBeforeDirectPublication() {
+        TestPartitionedOperations operations = new TestPartitionedOperations();
+        runner.withBean(TestPartitionedOperations.class, () -> operations).run(context -> {
+            assertInvalidBatches(context.getBean(IntegrationEventOutbox.class)::appendAll);
+            assertPublisher(context.getBean(IntegrationEventPublisher.class));
+            assertThat(operations.sends).isZero();
+        });
     }
 
     @Test
     void shouldValidateEvenWhenPublicationIsDisabled() {
-        IntegrationEventPublisher noop = new NoopIntegrationEventPublisher();
-        IntegrationEvent invalid = new TestIntegrationEvent("e2", null, "person", "1");
-        assertThatThrownBy(() -> noop.publish(invalid))
-                .isInstanceOf(FrameworkException.class)
-                .hasFieldOrPropertyWithValue("errorCode", FrameworkError.ILLEGAL_ARGUMENT.errorCode());
+        runner.run(context -> assertPublisher(context.getBean(IntegrationEventPublisher.class)));
     }
 
-    private void assertRejected(List<IntegrationEvent> events, String code) {
-        for (IntegrationEventOutbox outbox : List.of(direct, reliable)) {
-            assertThatThrownBy(() -> outbox.appendAll(events))
-                    .isInstanceOf(FrameworkException.class)
-                    .hasFieldOrPropertyWithValue("errorCode", code);
+    @Test
+    void shouldValidateBeforeReliableTransactionChecks() {
+        IntegrationEventOutboxRepository repository = mock(IntegrationEventOutboxRepository.class);
+        TestPartitionedOperations sender = new TestPartitionedOperations();
+        runner.withPropertyValues("framework.outbox.integration-event.mode=reliable")
+                .withBean(Clock.class, Clock::systemUTC)
+                .withBean(ObjectMapper.class, ObjectMapper::new)
+                .withBean(IntegrationEventOutboxRepository.class, () -> repository)
+                .withBean(TestPartitionedOperations.class, () -> sender)
+                .run(context -> {
+                    assertInvalidBatches(context.getBean(IntegrationEventOutbox.class)::appendAll);
+                    verifyNoInteractions(repository);
+                    assertThat(sender.sends).isZero();
+                });
+    }
+
+    private void assertPublisher(IntegrationEventPublisher publisher) {
+        assertThatThrownBy(() -> publisher.publish(null)).isInstanceOf(ConstraintViolationException.class);
+        assertThatThrownBy(() -> publisher.publish(new TestIntegrationEvent("e2", null, "person", "2")))
+                .isInstanceOf(ConstraintViolationException.class);
+        assertInvalidBatches(publisher::publishAll);
+    }
+
+    private void assertInvalidBatches(Consumer<List<IntegrationEvent<?>>> publish) {
+        assertThatThrownBy(() -> publish.accept(null)).isInstanceOf(ConstraintViolationException.class);
+        assertThatThrownBy(() -> publish.accept(List.of())).isInstanceOf(ConstraintViolationException.class);
+        for (IntegrationEvent<?> last : Arrays.asList(null,
+                new TestIntegrationEvent(" ", Instant.EPOCH, "person", "1"),
+                new TestIntegrationEvent("e2", " ", Instant.EPOCH, "person", "1"),
+                new TestIntegrationEvent("e2", null, "person", "1"),
+                new TestIntegrationEvent("e2", Instant.EPOCH, "", "1"),
+                new TestIntegrationEvent("e2", Instant.EPOCH, "person", null),
+                new DefaultIntegrationEvent<>("e2", "changed", Instant.EPOCH, "person", "2", null))) {
+            assertThatThrownBy(() -> publish.accept(Arrays.asList(first, last)))
+                    .isInstanceOf(ConstraintViolationException.class);
         }
-        verifyNoInteractions(publisher, repository, mapper, signals);
     }
 }

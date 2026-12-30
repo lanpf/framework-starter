@@ -1,24 +1,23 @@
 package com.cloud.framework.starter.outbox.reliable;
 
 import com.cloud.framework.starter.outbox.reliable.OutboxMonitor.Outcome;
+import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.task.AsyncTaskExecutor;
 import org.springframework.retry.RetryOperations;
 
-@RequiredArgsConstructor
+@RequiredArgsConstructor(access = AccessLevel.PACKAGE)
 public class IntegrationEventOutboxSignalListener {
-    private OutboxMonitor monitor = new OutboxMonitor(null);
-
-    @Autowired(required = false)
-    void setMonitor(OutboxMonitor monitor) {
-        this.monitor = monitor;
-    }
-
     private final IntegrationEventOutboxPublisher outboxPublisher;
     private final AsyncTaskExecutor taskExecutor;
     private final RetryOperations retryOperations;
+    private final OutboxMonitor monitor;
+
+    public IntegrationEventOutboxSignalListener(IntegrationEventOutboxPublisher outboxPublisher,
+            AsyncTaskExecutor taskExecutor, RetryOperations retryOperations) {
+        this(outboxPublisher, taskExecutor, retryOperations, new OutboxMonitor(null));
+    }
 
     @EventListener
     public void on(IntegrationEventOutboxSignal signal) {

@@ -25,11 +25,11 @@ class WebFluxExceptionHandlerTest {
     private final WebFluxExceptionHandler handler = new WebFluxExceptionHandler();
 
     @Test
-    void shouldTranslateValidationWithoutLeakingRejectedValues() {
+    void shouldTreatUnattributedViolationsAsServerFailuresWithoutLeakingValues() {
         ResponseEntity<Result<Void>> response = handler.validationFailure(new ConstraintViolationException("sensitive rejected value", Set.of()));
-        assertEquals(400, response.getStatusCode().value());
-        assertEquals(RequestError.REQUEST_INVALID.errorCode(), response.getBody().code());
-        assertEquals(RequestError.REQUEST_INVALID.errorMessage(), response.getBody().message());
+        assertEquals(500, response.getStatusCode().value());
+        assertEquals(FrameworkError.INTERNAL_ERROR.errorCode(), response.getBody().code());
+        assertEquals(FrameworkError.INTERNAL_ERROR.errorMessage(), response.getBody().message());
         assertNull(response.getBody().data());
     }
 

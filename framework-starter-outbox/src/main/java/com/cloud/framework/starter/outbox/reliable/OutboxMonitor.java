@@ -1,9 +1,10 @@
 package com.cloud.framework.starter.outbox.reliable;
 
-import com.cloud.framework.starter.outbox.persistence.OutboxClaimRepository;
+import com.cloud.framework.ratelimiter.counter.IntervalCounter;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.EnumMap;
-import java.util.concurrent.TimeUnit;
+import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
@@ -16,7 +17,7 @@ final class OutboxMonitor {
 
     interface Sink {
         void count(Outcome outcome);
-        void scan(OutboxClaimRepository repository, Clock clock, long elapsed);
+        void scan(Clock clock, long elapsed);
     }
 
     static final class Scan {
@@ -31,20 +32,15 @@ final class OutboxMonitor {
         }
     }
 
+    private static final Duration INTERVAL = Duration.ofMinutes(1);
     private final Sink sink;
-    private long windowStart = System.nanoTime();
-    private long runs;
-    private long processed;
-    private long published;
-    private long failures;
-    private long limited;
-    private boolean first = true;
-    private final EnumMap<Outcome, Window> windows = new EnumMap<>(Outcome.class);
+    private final OutboxScanWindow scans = new OutboxScanWindow(INTERVAL, System::nanoTime);
+    private final EnumMap<Outcome, IntervalCounter> windows = new EnumMap<>(Outcome.class);
 
     OutboxMonitor(Sink sink) {
         this.sink = sink;
         for (Outcome outcome : Outcome.values()) {
-            windows.put(outcome, new Window());
+            windows.put(outcome, new IntervalCounter(INTERVAL));
         }
     }
 
@@ -53,36 +49,29 @@ final class OutboxMonitor {
             try {
                 sink.count(outcome);
             } catch (RuntimeException unavailable) {
-                windows.get(Outcome.METRICS_FAILED).report(Outcome.METRICS_FAILED);
+                report(Outcome.METRICS_FAILED);
             }
         }
         switch (outcome) {
             case PUBLISHED, SIGNAL_RETRY, LEASE_RECOVERED -> { }
-            default -> windows.get(outcome).report(outcome);
+            default -> report(outcome);
         }
     }
 
-    private synchronized void summarize(Scan scan) {
-        runs++;
-        processed += scan.processed;
-        published += scan.published;
-        failures += scan.failed;
-        limited += scan.limited ? 1 : 0;
-        long now = System.nanoTime();
-        long elapsed = now - windowStart;
-        if (!first && elapsed < TimeUnit.MINUTES.toNanos(1)) {
-            return;
+    private void summarize(Scan scan) {
+        Optional<OutboxScanWindow.Summary> result = scans.record(scan);
+        if (result.isPresent()) {
+            OutboxScanWindow.Summary summary = result.orElseThrow();
+            OutboxScanWindow.Totals totals = summary.totals();
+            String outcome = totals.failures() > 0 ? "failure" : totals.limited() > 0 ? "limited" : "completed";
+            log.info("job=outboxRecovery executor=caller shard=all lastBatchLimit={} windowMs={} runs={} "
+                            + "processed={} published={} failures={} limited={} outcome={}",
+                    scan.limit, summary.windowMillis(), totals.runs(), totals.processed(), totals.published(),
+                    totals.failures(), totals.limited(), outcome);
         }
-        String outcome = failures > 0 ? "failure" : limited > 0 ? "limited" : "completed";
-        log.info("job=outboxRecovery executor=caller shard=all lastBatchLimit={} windowMs={} runs={} "
-                        + "processed={} published={} failures={} limited={} outcome={}",
-                scan.limit, TimeUnit.NANOSECONDS.toMillis(elapsed), runs, processed, published, failures, limited, outcome);
-        first = false;
-        windowStart = now;
-        runs = processed = published = failures = limited = 0;
     }
 
-    void scan(OutboxClaimRepository repository, Clock clock, long elapsed, Scan scan) {
+    void scan(Clock clock, long elapsed, Scan scan) {
         try {
             summarize(scan);
         } catch (RuntimeException unavailable) {
@@ -90,41 +79,27 @@ final class OutboxMonitor {
         }
         if (sink != null) {
             try {
-                sink.scan(repository, clock, elapsed);
+                sink.scan(clock, elapsed);
             } catch (RuntimeException unavailable) {
-                windows.get(Outcome.METRICS_FAILED).report(Outcome.METRICS_FAILED);
+                report(Outcome.METRICS_FAILED);
             }
         }
     }
 
-    private static final class Window {
-        private long start = System.nanoTime();
-        private boolean first = true;
-        private long count;
-
-        synchronized void report(Outcome outcome) {
-            count++;
-            long now = System.nanoTime();
-            long elapsed = now - start;
-            if (!first && elapsed < TimeUnit.MINUTES.toNanos(1)) {
-                return;
-            }
+    private void report(Outcome outcome) {
+        Optional<IntervalCounter.Summary> result = windows.get(outcome).record();
+        if (result.isPresent()) {
+            IntervalCounter.Summary summary = result.orElseThrow();
+            String format = "Outbox operation. outcome={} count={} windowMs={}";
             try {
-                write(outcome, elapsed);
+                switch (outcome) {
+                    case INCONSISTENT_BATCH, UPDATE_FAILED, LEASE_EXHAUSTED, RETRY_EXHAUSTED,
+                            LIMIT_REACHED, QUARANTINED, SCAN_FAILED ->
+                            log.error(format, outcome, summary.count(), summary.elapsed().toMillis());
+                    default -> log.warn(format, outcome, summary.count(), summary.elapsed().toMillis());
+                }
             } catch (RuntimeException unavailable) {
                 // Preserve the publication result even if the logger fails.
-            }
-            first = false;
-            start = now;
-            count = 0;
-        }
-
-        private void write(Outcome outcome, long elapsed) {
-            String format = "Outbox operation. outcome={} count={} windowMs={}";
-            switch (outcome) {
-                case INCONSISTENT_BATCH, UPDATE_FAILED, LEASE_EXHAUSTED, RETRY_EXHAUSTED, LIMIT_REACHED, QUARANTINED, SCAN_FAILED ->
-                        log.error(format, outcome, count, TimeUnit.NANOSECONDS.toMillis(elapsed));
-                default -> log.warn(format, outcome, count, TimeUnit.NANOSECONDS.toMillis(elapsed));
             }
         }
     }

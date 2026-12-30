@@ -5,7 +5,6 @@ import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Positive;
 import lombok.Getter;
 import lombok.Setter;
 import org.springframework.validation.annotation.Validated;
@@ -32,7 +31,8 @@ public class XxlJobSchedulerProperties implements Namespaced {
     private String ip;
 
     @NotNull
-    @Positive
+    @Min(1)
+    @Max(65535)
     private Integer port = 9999;
 
     private String logPath = "logs/xxl-job/jobhandler";

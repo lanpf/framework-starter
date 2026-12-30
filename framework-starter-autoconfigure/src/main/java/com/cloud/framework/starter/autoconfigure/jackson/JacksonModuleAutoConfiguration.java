@@ -52,19 +52,25 @@ public class JacksonModuleAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public LocalDateDeserializer smartLocalDateDeserializer() {
-        return SmartLocalDateDeserializer.INSTANCE;
+        String pattern = jacksonModuleProperties.getJavaTime().getLocalDatePattern();
+        return SmartDateTimePattern.defaultLocalDatePattern().equals(pattern)
+                ? SmartLocalDateDeserializer.INSTANCE : new SmartLocalDateDeserializer(pattern);
     }
 
     @Bean
     @ConditionalOnMissingBean
     public LocalDateTimeDeserializer smartLocalDateTimeDeserializer() {
-        return SmartLocalDateTimeDeserializer.INSTANCE;
+        String pattern = jacksonModuleProperties.getJavaTime().getLocalDateTimePattern();
+        return SmartDateTimePattern.defaultLocalDateTimePattern().equals(pattern)
+                ? SmartLocalDateTimeDeserializer.INSTANCE : new SmartLocalDateTimeDeserializer(pattern);
     }
 
     @Bean
     @ConditionalOnMissingBean
     public LocalTimeDeserializer smartLocalTimeDeserializer() {
-        return SmartLocalTimeDeserializer.INSTANCE;
+        String pattern = jacksonModuleProperties.getJavaTime().getLocalTimePattern();
+        return SmartDateTimePattern.defaultLocalTimePattern().equals(pattern)
+                ? SmartLocalTimeDeserializer.INSTANCE : new SmartLocalTimeDeserializer(pattern);
     }
 
     @Bean

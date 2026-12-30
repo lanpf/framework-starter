@@ -6,8 +6,8 @@ import com.cloud.framework.starter.outbox.jpa.rabbitmq.test.persistence.Integrat
 import com.cloud.framework.starter.outbox.jpa.rabbitmq.test.persistence.IntegrationEventOutboxJpaRepository;
 import com.cloud.framework.starter.outbox.jpa.rabbitmq.test.persistence.mapstruct.IntegrationEventOutboxJpaMapStructMapper;
 import com.cloud.framework.starter.outbox.jpa.rabbitmq.test.support.PausableAsyncTaskExecutor;
-import com.cloud.framework.starter.outbox.persistence.OutboxClaimRepository;
-import com.cloud.framework.starter.outbox.reliable.ReliableIntegrationEventOutboxAutoConfiguration;
+import com.cloud.framework.starter.outbox.persistence.IntegrationEventOutboxRepository;
+import com.cloud.framework.starter.outbox.reliable.ReliableIntegrationEventOutboxConfiguration;
 import jakarta.persistence.EntityManager;
 import org.mapstruct.factory.Mappers;
 import org.springframework.boot.autoconfigure.domain.EntityScan;
@@ -25,7 +25,7 @@ public class JpaOutboxTestAutoConfiguration {
     }
 
     @Bean
-    public OutboxClaimRepository integrationEventOutboxPersistenceRepository(
+    public IntegrationEventOutboxRepository integrationEventOutboxRepository(
             IntegrationEventOutboxJpaRepository repository,
             EntityManager entityManager,
             IntegrationEventOutboxJpaPersistenceMapper mapper
@@ -33,7 +33,7 @@ public class JpaOutboxTestAutoConfiguration {
         return new IntegrationEventOutboxJpaPersistenceRepository(repository, mapper, entityManager);
     }
 
-    @Bean(name = ReliableIntegrationEventOutboxAutoConfiguration.TASK_EXECUTOR_BEAN_NAME, destroyMethod = "close")
+    @Bean(name = ReliableIntegrationEventOutboxConfiguration.TASK_EXECUTOR_BEAN_NAME, destroyMethod = "close")
     public PausableAsyncTaskExecutor integrationEventOutboxTaskExecutor() {
         return new PausableAsyncTaskExecutor();
     }

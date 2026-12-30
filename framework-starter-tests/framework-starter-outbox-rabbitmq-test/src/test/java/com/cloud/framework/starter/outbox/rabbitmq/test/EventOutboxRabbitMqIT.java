@@ -1,8 +1,11 @@
 package com.cloud.framework.starter.outbox.rabbitmq.test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
+import com.cloud.framework.message.PartitionedOperations;
+import com.cloud.framework.message.integration.DefaultIntegrationEvent;
 import com.cloud.framework.message.integration.IntegrationEvent;
 import com.cloud.framework.message.integration.IntegrationEventMessageHeaders;
 import com.cloud.framework.message.integration.IntegrationEventOutbox;
@@ -13,6 +16,7 @@ import com.cloud.framework.starter.outbox.publisher.PartitionedIntegrationEventP
 import com.cloud.framework.starter.message.rabbitmq.partitioned.listener.PartitionedRabbitListener;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.support.PartitionedRabbitMessageSupport;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -24,8 +28,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import lombok.AllArgsConstructor;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,12 +36,12 @@ import org.springframework.amqp.core.QueueInformation;
 import org.springframework.amqp.rabbit.annotation.EnableRabbit;
 import org.springframework.amqp.rabbit.core.RabbitAdmin;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.testcontainers.containers.RabbitMQContainer;
@@ -95,30 +97,95 @@ class EventOutboxRabbitMqIT {
     }
 
     @Test
-    void shouldRouteMixedPublisherBatchAndPreserveWireIdentity() throws Exception {
-        ConfigurableApplicationContext context = startContext("mixed-publisher");
+    void shouldPreserveWireIdentityAcrossKeysAtOneDestination() throws Exception {
+        ConfigurableApplicationContext context = startContext("single-destination");
         IntegrationEventPublisher publisher = context.getBean(IntegrationEventPublisher.class);
         Instant occurredAt = Instant.parse("2026-01-01T00:00:00.123Z");
-        TestIntegrationEvent first = new TestIntegrationEvent("event-a", occurredAt, DESTINATION, "a", "first");
+        TestIntegrationEvent first = new TestIntegrationEvent("event-a", occurredAt, OTHER_DESTINATION, "a", "first");
         TestIntegrationEvent second = new TestIntegrationEvent("event-b", occurredAt, OTHER_DESTINATION, "b", "second");
 
         publisher.publishAll(List.of(first, second));
 
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
-                assertThat(CONSUMPTION_PROBE.eventIds()).containsExactly(first.getEventId()));
         String queue = PartitionedRabbitMessageSupport.queue(OTHER_DESTINATION, 0);
-        Message message = context.getBean(RabbitTemplate.class).receive(queue, 5000);
+        RabbitTemplate template = context.getBean(RabbitTemplate.class);
+        Message initial = template.receive(queue, 5000);
+        assertThat(initial).isNotNull();
+        assertThat(initial.getMessageProperties().getHeaders())
+                .containsEntry(IntegrationEventMessageHeaders.EVENT_ID, first.eventId())
+                .containsEntry(MessageHeaders.PARTITION_KEY, first.aggregateId());
+        Message message = template.receive(queue, 5000);
         assertThat(message).isNotNull();
         assertThat(message.getMessageProperties().getHeaders())
-                .containsEntry(IntegrationEventMessageHeaders.EVENT_ID, second.getEventId())
-                .containsEntry(IntegrationEventMessageHeaders.EVENT_TYPE, second.getEventType())
+                .containsEntry(IntegrationEventMessageHeaders.EVENT_ID, second.eventId())
+                .containsEntry(IntegrationEventMessageHeaders.EVENT_TYPE, second.eventType())
                 .containsEntry(IntegrationEventMessageHeaders.AGGREGATE_TYPE, OTHER_DESTINATION)
-                .containsEntry(IntegrationEventMessageHeaders.AGGREGATE_ID, second.getAggregateId())
-                .containsEntry(MessageHeaders.PARTITION_KEY, second.getAggregateId())
+                .containsEntry(IntegrationEventMessageHeaders.AGGREGATE_ID, second.aggregateId())
+                .containsEntry(MessageHeaders.PARTITION_KEY, second.aggregateId())
                 .doesNotContainKeys("x-occurred-at", "occurredAt");
         ObjectMapper mapper = context.getBean(ObjectMapper.class);
+        assertThat(mapper.readTree(message.getBody()).get("payload").asText()).isEqualTo(second.payload());
         assertThat(mapper.treeToValue(mapper.readTree(message.getBody()).get("occurredAt"), Instant.class))
                 .isEqualTo(occurredAt);
+    }
+
+    @Test
+    void shouldSendExtractedBytesAndUseSourceForHeadersAndRouting() {
+        record Source(String id, String key, byte[] bytes) {}
+        var context = startContext("extracted-body");
+        var port = context.getBean(PartitionedOperations.class);
+        var first = new Source("one", "a", new byte[]{0, 1, -1});
+        byte[] json = " { \"name\": \"中文\", \"amount\": 1.00 } ".getBytes(StandardCharsets.UTF_8);
+        var second = new Source("two", "b", json);
+        var batch = List.of(first, second);
+        port.convertAndSendBatch(OTHER_DESTINATION, batch, Source::bytes,
+                source -> source == first ? Map.of("x-source", source.id())
+                        : Map.of("x-source", source.id(), "content-type", "application/json", "content-encoding", "UTF-8"),
+                Source::key);
+        var rabbit = context.getBean(RabbitTemplate.class);
+        for (Source source : batch) {
+            Message received = rabbit.receive(PartitionedRabbitMessageSupport.queue(OTHER_DESTINATION, 0), 5000);
+            assertThat(received).isNotNull();
+            assertThat(received.getBody()).containsExactly(source.bytes());
+            assertThat(received.getMessageProperties().getContentType())
+                    .isEqualTo(source == first ? "application/octet-stream" : "application/json");
+            assertThat(received.getMessageProperties().getContentEncoding()).isEqualTo(source == first ? null : "UTF-8");
+            assertThat(received.getMessageProperties().getHeaders())
+                    .doesNotContainKeys("content-type", "content-encoding", "__TypeId__", "__ContentTypeId__", "__KeyTypeId__")
+                    .containsEntry("x-source", source.id()).containsEntry(MessageHeaders.PARTITION_KEY, source.key());
+        }
+    }
+
+    @Test
+    void shouldNotPublishFirstEventIfLastBodyCannotBeConverted() {
+        var context = startContext("failed-conversion");
+        var publisher = context.getBean(IntegrationEventPublisher.class);
+        var first = new TestIntegrationEvent("first", Instant.EPOCH, OTHER_DESTINATION, "a", "first");
+        var last = new DefaultIntegrationEvent<>("last", "changed", Instant.EPOCH, OTHER_DESTINATION, "b",
+                new BrokenBody());
+
+        assertThatThrownBy(() -> publisher.publishAll(List.of(first, last)))
+                .hasRootCauseMessage("Cannot serialize test body");
+
+        String queue = PartitionedRabbitMessageSupport.queue(OTHER_DESTINATION, 0);
+        assertThat(context.getBean(RabbitTemplate.class).receive(queue, 300)).isNull();
+    }
+
+    public static class BrokenBody {
+        public String getValue() {
+            throw new IllegalStateException("Cannot serialize test body");
+        }
+    }
+
+    @Test
+    void shouldRejectUnconfirmedDirectPortInsteadOfUsingNoop() {
+        var settings = properties("missing-confirm");
+        settings.remove("framework.rabbitmq.producer.reliability-mode");
+        assertThatThrownBy(() -> {
+            try (var context = new SpringApplicationBuilder(TestApplication.class)
+                    .web(WebApplicationType.NONE).properties(settings).run()) {
+                throw new AssertionError("Unexpected startup: " + context.getId());
+            }
+        }).hasStackTraceContaining("RabbitMQ confirmed sending requires publisher-confirm reliability mode");
     }
 
     private ConfigurableApplicationContext startContext(String consumerId) {
@@ -181,6 +248,7 @@ class EventOutboxRabbitMqIT {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
+    @EnableConfigurationProperties(TestConsumerProperties.class)
     @EnableRabbit
     static class TestApplication {
         public static void main(String[] args) {
@@ -189,21 +257,20 @@ class EventOutboxRabbitMqIT {
 
         @Bean
         TestIntegrationEventListener testIntegrationEventListener(
-                @Value("${test.consumer-id}") String consumerId
+                TestConsumerProperties properties
         ) {
-            return new TestIntegrationEventListener(consumerId);
+            return new TestIntegrationEventListener(properties.consumerId());
         }
     }
 
-    @Getter
-    @NoArgsConstructor
-    @AllArgsConstructor
-    public static class TestIntegrationEvent implements IntegrationEvent {
-        private String eventId;
-        private Instant occurredAt;
-        private String aggregateType;
-        private String aggregateId;
-        private String payload;
+    public record TestIntegrationEvent(
+            String eventId, Instant occurredAt, String aggregateType, String aggregateId,
+            String payload
+    ) implements IntegrationEvent<String> {
+        @Override
+        public String eventType() {
+            return "order.created";
+        }
     }
 
     @AllArgsConstructor
@@ -212,7 +279,7 @@ class EventOutboxRabbitMqIT {
 
         @PartitionedRabbitListener(destination = DESTINATION)
         public void consume(TestIntegrationEvent event) {
-            CONSUMPTION_PROBE.record(this.consumerId, event.getEventId());
+            CONSUMPTION_PROBE.record(this.consumerId, event.eventId());
         }
     }
 

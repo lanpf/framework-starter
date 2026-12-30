@@ -12,7 +12,7 @@
 - **COMPENSATION-PARAMETER-VALIDITY-001** **[REQUIRED][TOPIC]** — Parameters carry only validated business scope, cursors, or switches and fail fast when missing or invalid.
 - **COMPENSATION-PARAMETER-SECRET-001** **[REQUIRED][TOPIC]** — Job parameters must not contain secrets.
 - **JOB-OPERATIONS-001** **[REQUIRED][TOPIC]** — Configure execution timeouts, alerts, log retention, and failure handling.
-- **JOB-LOG-CONTEXT-001** **[REQUIRED][TOPIC]** — Log job name, executor, shard, batch, processed count, and outcome; follow logging rules for sensitive data.
+- **JOB-LOG-CONTEXT-001** **[REQUIRED][TOPIC]** — Log job name, executor, shard, batch, processed count, and outcome; follow severity and rate-limiting rules.
 
 ## XXL-JOB trigger adapter
 

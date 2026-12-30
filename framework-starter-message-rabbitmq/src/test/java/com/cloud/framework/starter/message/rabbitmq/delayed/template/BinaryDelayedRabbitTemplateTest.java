@@ -1,8 +1,6 @@
 package com.cloud.framework.starter.message.rabbitmq.delayed.template;
 
-import com.cloud.framework.kernel.error.FrameworkError;
 import com.cloud.framework.kernel.error.FrameworkException;
-import com.cloud.framework.message.error.MessageError;
 import com.cloud.framework.starter.message.rabbitmq.RabbitMessageProperties;
 import com.cloud.framework.starter.message.rabbitmq.delayed.DelayedRabbitProperties;
 import com.cloud.framework.starter.message.rabbitmq.reliability.RabbitPublisherConfirm;
@@ -12,6 +10,7 @@ import org.springframework.amqp.core.MessagePostProcessor;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,14 +47,14 @@ class BinaryDelayedRabbitTemplateTest {
     }
 
     @Test
-    void shouldSendZeroDelayDirectlyToDeliveryExchange() {
+    void shouldSendZeroDelayToImmediateExchange() {
         RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
         BinaryDelayedRabbitTemplate template = template(rabbitTemplate);
 
         template.convertAndSend("orders", "order-1", payload -> Duration.ZERO);
 
         verify(rabbitTemplate).convertAndSend(
-                eq("delayed.delivery.x"),
+                eq("delayed.immediate.x"),
                 eq("orders"),
                 eq("order-1"),
                 any(MessagePostProcessor.class)
@@ -68,20 +67,48 @@ class BinaryDelayedRabbitTemplateTest {
 
         assertThatThrownBy(() -> template.convertAndSend("unknown", "order-1", payload -> Duration.ZERO))
                 .isInstanceOf(FrameworkException.class)
-                .hasFieldOrPropertyWithValue("errorCode", MessageError.DESTINATION_NOT_CONFIGURED.errorCode());
+                .hasFieldOrPropertyWithValue("errorCode", "100004");
         assertThatThrownBy(() -> template.convertAndSend("orders", "order-1", payload -> Duration.ofSeconds(16)))
                 .isInstanceOf(FrameworkException.class)
-                .hasFieldOrPropertyWithValue("errorCode", MessageError.DELAY_OUT_OF_RANGE.errorCode());
+                .hasFieldOrPropertyWithValue("errorCode", "100001");
     }
 
     @Test
-    void shouldRejectNullDelaySupplierBeforeSending() {
+    void shouldRejectInvalidExtractedDelaysBeforeSending() {
+        RabbitTemplate rabbit = mock(RabbitTemplate.class);
+        BinaryDelayedRabbitTemplate template = template(rabbit);
+        for (Duration delay : new Duration[]{null, Duration.ofNanos(-1), Duration.ofSeconds(Long.MAX_VALUE)}) {
+            assertThatThrownBy(() -> template.convertAndSend("orders", "order-1", payload -> delay))
+                    .isInstanceOf(FrameworkException.class)
+                    .hasFieldOrPropertyWithValue("errorCode", "100001");
+        }
+        verifyNoInteractions(rabbit);
+    }
+
+    @Test
+    void shouldRejectLateInvalidDelayBeforeOpeningBatchChannel() {
         RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
         BinaryDelayedRabbitTemplate template = template(rabbitTemplate);
 
-        assertThatThrownBy(() -> template.convertAndSend("orders", "order-1", null))
+        assertThatThrownBy(() -> template.convertAndSendBatch(
+                "orders", List.of(1, -1), seconds -> Duration.ofSeconds(seconds)))
                 .isInstanceOf(FrameworkException.class)
-                .hasFieldOrPropertyWithValue("errorCode", FrameworkError.ILLEGAL_ARGUMENT.errorCode());
+                .hasFieldOrPropertyWithValue("errorCode", "100001");
+        verifyNoInteractions(rabbitTemplate);
+    }
+
+    @Test
+    void shouldPropagateLateHeaderFailureBeforeOpeningBatchChannel() {
+        RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
+        BinaryDelayedRabbitTemplate template = template(rabbitTemplate);
+        IllegalStateException failure = new IllegalStateException("header unavailable");
+
+        assertThatThrownBy(() -> template.convertAndSendBatch("orders", List.of(1, 2), value -> {
+            if (value == 2) {
+                throw failure;
+            }
+            return Map.of();
+        }, value -> Duration.ZERO)).isSameAs(failure);
 
         verifyNoInteractions(rabbitTemplate);
     }

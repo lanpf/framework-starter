@@ -7,6 +7,7 @@ import com.cloud.framework.message.integration.IntegrationEvent;
 import com.cloud.framework.message.integration.IntegrationEventOutbox;
 import com.cloud.framework.message.integration.IntegrationEventPublisher;
 import com.cloud.framework.message.support.MessageQueueSelector;
+import com.cloud.framework.starter.outbox.IntegrationEventOutboxAutoConfiguration;
 import com.cloud.framework.starter.outbox.direct.DirectIntegrationEventOutbox;
 import com.cloud.framework.starter.outbox.publisher.PartitionedIntegrationEventPublisher;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.listener.PartitionedRabbitListener;
@@ -26,8 +27,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import lombok.AllArgsConstructor;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,12 +34,12 @@ import org.springframework.amqp.core.QueueInformation;
 import org.springframework.amqp.rabbit.annotation.EnableRabbit;
 import org.springframework.amqp.rabbit.core.RabbitAdmin;
 import org.springframework.amqp.support.AmqpHeaders;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.messaging.handler.annotation.Header;
@@ -79,16 +78,18 @@ class PartitionedEventOutboxRabbitMqIT {
 
     @Test
     void shouldRouteToFourOrderedParallelPartitionsWithOneActiveConsumerPerQueue() {
-        ConfigurableApplicationContext firstContext = startContext("consumer-1");
-        ConfigurableApplicationContext secondContext = startContext("consumer-2");
+        ConfigurableApplicationContext firstContext = startContext("consumer-1", true);
+        ConfigurableApplicationContext secondContext = startContext("consumer-2", false);
         assertScenarioWiring(firstContext);
         assertPartitionKeyRouting(firstContext);
         awaitFourQueuesWithTwoConsumers(firstContext);
 
         IntegrationEventOutbox outbox = firstContext.getBean(IntegrationEventOutbox.class);
+        List<TestIntegrationEvent> batch = new ArrayList<>(EVENT_COUNT);
         for (int partition = 0; partition < PARTITIONS; partition++) {
-            outbox.appendAll(events(partition));
+            batch.addAll(events(partition));
         }
+        outbox.appendAll(batch);
 
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
                 assertThat(CONSUMPTION_PROBE.invocationCount()).isEqualTo(EVENT_COUNT)
@@ -100,12 +101,21 @@ class PartitionedEventOutboxRabbitMqIT {
         }
         assertThat(firstContext.isActive()).isTrue();
         assertThat(secondContext.isActive()).isTrue();
+        var beans = secondContext.getBeanFactory();
+        assertThat(beans.containsBeanDefinition("selectorPartitionedRabbitTemplate")).isTrue();
+        assertThat(beans.containsSingleton("selectorPartitionedRabbitTemplate")).isFalse();
     }
 
-    private ConfigurableApplicationContext startContext(String consumerId) {
+    private ConfigurableApplicationContext startContext(String consumerId, boolean publish) {
+        var settings = properties(consumerId);
+        if (publish) {
+            settings.put("framework.rabbitmq.producer.reliability-mode", "publisher-confirm");
+        } else {
+            settings.put("spring.autoconfigure.exclude", IntegrationEventOutboxAutoConfiguration.class.getName());
+        }
         ConfigurableApplicationContext context = new SpringApplicationBuilder(TestApplication.class)
                 .web(WebApplicationType.NONE)
-                .properties(properties(consumerId))
+                .properties(settings)
                 .run();
         this.contexts.add(context);
         return context;
@@ -121,7 +131,6 @@ class PartitionedEventOutboxRabbitMqIT {
         properties.put("spring.rabbitmq.username", RABBITMQ.getAdminUsername());
         properties.put("spring.rabbitmq.password", RABBITMQ.getAdminPassword());
         properties.put("framework.outbox.integration-event.mode", "direct");
-        properties.put("framework.rabbitmq.producer.reliability-mode", "publisher-confirm");
         properties.put("framework.rabbitmq.partitioned.routing-mode", "selector");
         properties.put("framework.rabbitmq.partitioned.selector.algorithm", "hash");
         properties.put("framework.rabbitmq.partitioned.destinations." + DESTINATION, PARTITIONS);
@@ -187,6 +196,7 @@ class PartitionedEventOutboxRabbitMqIT {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
+    @EnableConfigurationProperties(TestConsumerProperties.class)
     @EnableRabbit
     static class TestApplication {
         public static void main(String[] args) {
@@ -195,23 +205,20 @@ class PartitionedEventOutboxRabbitMqIT {
 
         @Bean
         TestIntegrationEventListener testIntegrationEventListener(
-                @Value("${test.consumer-id}") String consumerId
+                TestConsumerProperties properties
         ) {
-            return new TestIntegrationEventListener(consumerId);
+            return new TestIntegrationEventListener(properties.consumerId());
         }
     }
 
-    @Getter
-    @NoArgsConstructor
-    @AllArgsConstructor
-    public static class TestIntegrationEvent implements IntegrationEvent {
-        private String eventId;
-        private Instant occurredAt;
-        private String aggregateType;
-        private String aggregateId;
-        private Integer partition;
-        private Integer sequence;
-        private String payload;
+    public record TestIntegrationEvent(
+            String eventId, Instant occurredAt, String aggregateType, String aggregateId,
+            Integer partition, Integer sequence, String payload
+    ) implements IntegrationEvent<String> {
+        @Override
+        public String eventType() {
+            return "order.created";
+        }
     }
 
     @AllArgsConstructor
@@ -254,12 +261,12 @@ class PartitionedEventOutboxRabbitMqIT {
             try {
                 awaitOtherPartitions(event);
                 this.sequences.computeIfAbsent(
-                        event.getPartition(),
+                        event.partition(),
                         key -> Collections.synchronizedList(new ArrayList<>())
-                ).add(event.getSequence());
-                this.queues.computeIfAbsent(event.getPartition(), key -> ConcurrentHashMap.newKeySet()).add(queue);
+                ).add(event.sequence());
+                this.queues.computeIfAbsent(event.partition(), key -> ConcurrentHashMap.newKeySet()).add(queue);
                 this.consumerIds.computeIfAbsent(
-                        event.getPartition(),
+                        event.partition(),
                         key -> ConcurrentHashMap.newKeySet()
                 ).add(consumerId);
                 this.invocationCount.incrementAndGet();
@@ -269,7 +276,7 @@ class PartitionedEventOutboxRabbitMqIT {
         }
 
         private void awaitOtherPartitions(TestIntegrationEvent event) {
-            if (!Integer.valueOf(0).equals(event.getSequence())) {
+            if (!Integer.valueOf(0).equals(event.sequence())) {
                 return;
             }
             this.partitionStartBarrier.countDown();

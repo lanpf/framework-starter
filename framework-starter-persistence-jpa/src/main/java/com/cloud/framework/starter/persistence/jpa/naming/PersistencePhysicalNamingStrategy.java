@@ -1,7 +1,6 @@
 package com.cloud.framework.starter.persistence.jpa.naming;
 
 import com.cloud.framework.persistence.naming.PersistenceTableNaming;
-import java.util.Locale;
 import lombok.AllArgsConstructor;
 import org.hibernate.boot.model.naming.CamelCaseToUnderscoresNamingStrategy;
 import org.hibernate.boot.model.naming.Identifier;
@@ -21,29 +20,23 @@ public class PersistencePhysicalNamingStrategy extends CamelCaseToUnderscoresNam
         String physicalName = PersistenceTableNaming.apply(
                 tableName.getText(),
                 tablePrefix,
-                matchingSuffix(logicalName.getText(), tableName.getText())
+                toJpaTableSuffix(tableSuffix)
         );
         return Identifier.toIdentifier(physicalName, tableName.isQuoted());
     }
 
-    private String matchingSuffix(String logical, String physical) {
-        if (tableSuffix == null || tableSuffix.isBlank()) {
-            return null;
+    private static String toJpaTableSuffix(String suffix) {
+        if (suffix == null || suffix.isBlank()) {
+            return suffix;
         }
-        String suffix = tableSuffix.toLowerCase(Locale.ROOT).replaceAll("[-\\s]+", "_");
-        if (physical.endsWith(suffix)) {
-            return physical.length() > suffix.length() ? suffix : null;
-        }
-        // Hibernate keeps trailing uppercase DO attached to the previous word.
-        if ("_d_o".equals(suffix) || "_do".equals(suffix)) {
-            if (physical.endsWith("_do") && physical.length() > 3) {
-                return "_do";
+        StringBuilder result = new StringBuilder(suffix.length());
+        for (int i = 0; i < suffix.length(); i++) {
+            char current = suffix.charAt(i);
+            if (current == '_' || current == '-' || Character.isWhitespace(current)) {
+                continue;
             }
-            if (logical.endsWith("DO") && logical.length() > 2
-                    && Character.isLowerCase(logical.charAt(logical.length() - 3))) {
-                return "do";
-            }
+            result.append(Character.toLowerCase(current));
         }
-        return null;
+        return result.toString();
     }
 }

@@ -4,8 +4,8 @@ import com.cloud.framework.message.PartitionedOperations;
 import com.cloud.framework.message.integration.IntegrationEvent;
 import com.cloud.framework.message.integration.IntegrationEventHeaders;
 import com.cloud.framework.message.integration.IntegrationEventPublisher;
-import com.cloud.framework.message.integration.IntegrationEventValidator;
 import java.util.List;
+import java.util.function.Function;
 import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 
@@ -15,27 +15,24 @@ public class PartitionedIntegrationEventPublisher implements IntegrationEventPub
     private final PartitionedOperations partitionedOperations;
 
     @Override
-    public void publish(IntegrationEvent event) {
-        IntegrationEventValidator.validate(event);
+    public void publish(IntegrationEvent<?> event) {
         partitionedOperations.convertAndSend(
-                event.getAggregateType(),
+                event.aggregateType(),
                 event,
+                Function.identity(),
                 IntegrationEventHeaders::from,
-                IntegrationEvent::getAggregateId
+                IntegrationEvent::aggregateId
         );
     }
 
     @Override
-    public void publishAll(List<? extends IntegrationEvent> events) {
-        IntegrationEventValidator.validateBatch(events);
-        // 保留批量端口的确认要求。每条确认成功后才允许发送下一条。
-        for (IntegrationEvent event : events) {
-            partitionedOperations.convertAndSendBatch(
-                    event.getAggregateType(),
-                    List.of(event),
-                    IntegrationEventHeaders::from,
-                    IntegrationEvent::getAggregateId
-            );
-        }
+    public void publishAll(List<? extends IntegrationEvent<?>> events) {
+        partitionedOperations.convertAndSendBatch(
+                events.get(0).aggregateType(),
+                events,
+                Function.identity(),
+                IntegrationEventHeaders::from,
+                IntegrationEvent::aggregateId
+        );
     }
 }

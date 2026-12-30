@@ -2,54 +2,44 @@ package com.cloud.framework.starter.outbox.reliable;
 
 import com.cloud.framework.kernel.validation.Require;
 import com.cloud.framework.starter.outbox.IntegrationEventOutboxProperties;
-import com.cloud.framework.starter.outbox.persistence.IntegrationEventOutboxEnvelopePersistenceRepository;
+import com.cloud.framework.starter.outbox.persistence.IntegrationEventOutboxRepository;
 import com.cloud.framework.starter.outbox.persistence.OutboxClaim;
-import com.cloud.framework.starter.outbox.persistence.OutboxClaimRepository;
 import com.cloud.framework.starter.outbox.persistence.OutboxFailure;
 import com.cloud.framework.starter.outbox.persistence.OutboxStatus;
 import com.cloud.framework.starter.outbox.reliable.OutboxMonitor.Outcome;
-import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Positive;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-import org.springframework.validation.annotation.Validated;
 
-@Validated
 public class IntegrationEventOutboxFallbackPublisher {
-    private OutboxMonitor monitor = new OutboxMonitor(null);
-
-    @Autowired(required = false)
-    void setMonitor(OutboxMonitor monitor) {
-        this.monitor = monitor;
-    }
-
-    private final OutboxClaimRepository repository;
+    private final OutboxMonitor monitor;
+    private final IntegrationEventOutboxRepository repository;
     private final IntegrationEventOutboxPublisher publisher;
     private final Clock clock;
     private final IntegrationEventOutboxProperties.Recovery recovery;
     private final LongSupplier nanoTime;
 
-    public IntegrationEventOutboxFallbackPublisher(IntegrationEventOutboxEnvelopePersistenceRepository repository,
+    public IntegrationEventOutboxFallbackPublisher(IntegrationEventOutboxRepository repository,
             IntegrationEventOutboxPublisher publisher, Clock clock, IntegrationEventOutboxProperties properties) {
-        this(repository, publisher, clock, properties, System::nanoTime);
+        this(repository, publisher, clock, properties, System::nanoTime, new OutboxMonitor(null));
     }
 
-    IntegrationEventOutboxFallbackPublisher(IntegrationEventOutboxEnvelopePersistenceRepository repository,
+    IntegrationEventOutboxFallbackPublisher(IntegrationEventOutboxRepository repository,
             IntegrationEventOutboxPublisher publisher, Clock clock, IntegrationEventOutboxProperties properties,
-            LongSupplier nanoTime) {
-        this.repository = OutboxClaimRepository.require(repository);
+            LongSupplier nanoTime,
+            OutboxMonitor monitor) {
+        this.monitor = monitor;
+        this.repository = repository;
         this.publisher = publisher;
         this.clock = clock;
         this.recovery = properties.getRecovery();
         this.nanoTime = nanoTime;
     }
 
-    public void publish(@NotNull @Positive Integer batchSize, @NotNull @Positive Integer maxRetryCount) {
+    public void publish(Integer batchSize, Integer maxRetryCount) {
         Require.positive(batchSize, "Outbox recovery batch size must be positive.");
         Require.positive(maxRetryCount, "Outbox recovery retry limit must be positive.");
         Require.state(!TransactionSynchronizationManager.isActualTransactionActive(),
@@ -70,7 +60,7 @@ public class IntegrationEventOutboxFallbackPublisher {
                 scan.limited = true;
                 monitor.record(Outcome.SCAN_TIMEOUT);
             }
-            monitor.scan(repository, clock, elapsed, scan);
+            monitor.scan(clock, elapsed, scan);
         }
     }
 
@@ -79,6 +69,7 @@ public class IntegrationEventOutboxFallbackPublisher {
         LongSupplier remaining = () -> budget - (nanoTime.getAsLong() - start);
         long reserve = TimeUnit.MILLISECONDS.toNanos(recovery.getSendReserveMillis());
         List<OutboxClaim> expired = repository.findExpiredClaims(cutoff, limit);
+        Require.state(expired != null, "Outbox repository must return a list of expired claims.");
         for (OutboxClaim claim : expired) {
             if (nanoTime.getAsLong() - start >= budget) {
                 break;
@@ -99,8 +90,8 @@ public class IntegrationEventOutboxFallbackPublisher {
         }
         if (remaining.getAsLong() > reserve) {
             // Include pending batches left above a newly lowered retry limit.
-            List<String> pending = repository.findBatchIdsByStatusAndRetryCountLessThan(
-                    OutboxStatus.PENDING, Integer.MAX_VALUE, limit);
+            List<String> pending = repository.findPendingBatchIds(limit);
+            Require.state(pending != null, "Outbox repository must return a list of pending batch IDs.");
             for (String batchId : pending) {
                 if (remaining.getAsLong() <= reserve) {
                     scan.limited = true;

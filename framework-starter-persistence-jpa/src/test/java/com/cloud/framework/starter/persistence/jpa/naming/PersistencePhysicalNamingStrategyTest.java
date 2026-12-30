@@ -17,18 +17,24 @@ class PersistencePhysicalNamingStrategyTest {
     }
 
     @Test
-    void shouldRespectWordBoundariesAndPreserveOrdinaryNames() {
-        assertTable("todo", "_d_o", "todo");
-        assertTable("Todo", "_d_o", "todo");
-        assertTable("TODO", "_d_o", "todo");
-        assertTable("OrderItemDO", "_d_o", "order_item");
-        assertTable("order_item_d_o", "_d_o", "order_item");
-        assertTable("order_item_do", "_d_o", "order_item");
-        assertTable("OrderItemDetail", "_item_detail", "order");
-        assertTable("OrderItemDetail", "_ITEM-DETAIL", "order");
-        assertTable("OrderItemDetail", "_item detail", "order");
-        assertTable("OrderItemDetail", "", "order_item_detail");
-        assertTable("OrderItemDetail", null, "order_item_detail");
+    void shouldMatchNormalizedSuffixLiterallyWithoutWordBoundaries() {
+        assertTable("OrderDO", "_d_o", "order");
+        assertTable("todo", "_d_o", "to");
+        assertTable("Todo", "_d_o", "to");
+        assertTable("TODO", "_d_o", "to");
+        assertTable("order_item_d_o", "_d_o", "order_item_d_o");
+        assertTable("order_item_do", "_d_o", "order_item_");
+    }
+
+    @Test
+    void shouldNormalizeOnlyTheConfiguredSuffix() {
+        assertTable("OrderItemDetail", "_item_detail", "order_item_detail");
+        assertTable("OrderItemDetail", "_DETAIL", "order_item_");
+        assertTable("OrderItemDO", "_D-O", "order_item");
+        assertTable("OrderItemDO", "_D O", "order_item");
+        assertTable("OrderItemDO", "", "order_itemdo");
+        assertTable("OrderItemDO", " ", "order_itemdo");
+        assertTable("OrderItemDO", null, "order_itemdo");
     }
 
     private void assertTable(String logical, String suffix, String expected) {

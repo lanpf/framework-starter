@@ -1,5 +1,6 @@
 package com.cloud.framework.starter.message.rabbitmq.partitioned.template;
 
+import com.cloud.framework.kernel.validation.Require;
 import com.cloud.framework.message.support.MessageQueueSelector;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.PartitionedRabbitTopologyRegistry;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.support.PartitionedRabbitMessageSupport;
@@ -23,7 +24,11 @@ public class SelectorPartitionedRabbitTemplate extends AbstractPartitionedRabbit
 
     @Override
     protected RabbitRoute route(String destination, Object partitionArg) {
-        Integer index = this.queueSelector.select(this.topologyRegistry.partitions(destination), partitionArg);
+        Integer partitions = topologyRegistry.partitions(destination);
+        Require.state(partitions != null && partitions > 0, "Rabbit topology must return a positive partition count.");
+        Integer index = queueSelector.select(partitions, partitionArg);
+        Require.state(index != null && index >= 0 && index < partitions,
+                "Rabbit selector must return an index within the configured partition range.");
         return new RabbitRoute(
                 PartitionedRabbitMessageSupport.exchange(destination),
                 PartitionedRabbitMessageSupport.routingKey(index)

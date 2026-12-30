@@ -1,7 +1,7 @@
 package com.cloud.framework.starter.message.rabbitmq.partitioned;
 
 import com.cloud.framework.kernel.error.FrameworkException;
-import com.cloud.framework.message.error.MessageError;
+import com.cloud.framework.kernel.validation.Require;
 import com.cloud.framework.starter.message.rabbitmq.topology.RabbitTopologyRegistry;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -63,10 +63,9 @@ public class PartitionedRabbitProperties implements PartitionedRabbitTopologyReg
 
     @Override
     public Integer partitions(String destination) {
-        Integer partitions = this.destinations.get(destination);
+        Integer partitions = this.destinations.get(Require.notBlank(destination, "Rabbit destination must not be blank."));
         if (partitions == null) {
-            throw new FrameworkException(
-                    MessageError.DESTINATION_NOT_CONFIGURED,
+            throw FrameworkException.configurationInvalid(
                     "Partitioned Rabbit destination is not configured: " + destination
             );
         }
@@ -75,6 +74,7 @@ public class PartitionedRabbitProperties implements PartitionedRabbitTopologyReg
 
     @Override
     public Integer weight(String destination) {
+        Require.notBlank(destination, "Rabbit destination must not be blank.");
         return this.weights.getOrDefault(destination, this.defaultRouteWeight);
     }
 

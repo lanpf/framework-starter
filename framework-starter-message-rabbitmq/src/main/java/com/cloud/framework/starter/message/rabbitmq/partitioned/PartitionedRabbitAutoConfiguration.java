@@ -1,10 +1,10 @@
 package com.cloud.framework.starter.message.rabbitmq.partitioned;
 
 import com.cloud.framework.kernel.error.FrameworkException;
-import com.cloud.framework.message.error.MessageError;
 import com.cloud.framework.message.support.ConsistentHashMessageQueueSelector;
 import com.cloud.framework.message.support.HashMessageQueueSelector;
 import com.cloud.framework.message.support.MessageQueueSelector;
+import com.cloud.framework.starter.message.rabbitmq.internal.RabbitTemplateValidation;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.template.ConsistentHashPluginPartitionedRabbitTemplate;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.template.PartitionedRabbitTemplate;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.template.SelectorPartitionedRabbitTemplate;
@@ -14,6 +14,7 @@ import com.cloud.framework.starter.message.rabbitmq.partitioned.topology.Selecto
 import com.cloud.framework.starter.message.rabbitmq.reliability.RabbitPublisherConfirm;
 import com.cloud.framework.starter.message.rabbitmq.topology.RabbitTopologyInitializer;
 import org.springframework.amqp.core.AmqpAdmin;
+import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.AutoConfigureAfter;
@@ -29,6 +30,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Lazy;
 
 @AutoConfiguration
 @AutoConfigureAfter(
@@ -38,11 +40,24 @@ import org.springframework.context.annotation.Import;
 @ConditionalOnClass(RabbitTemplate.class)
 @EnableConfigurationProperties(PartitionedRabbitProperties.class)
 @Import({
+        RabbitTemplateValidation.class,
         PartitionedRabbitAutoConfiguration.SelectorRoutingAutoConfiguration.class,
         PartitionedRabbitAutoConfiguration.ConsistentHashPluginRoutingAutoConfiguration.class,
         PartitionedRabbitAutoConfiguration.TopologyInitializationAutoConfiguration.class
 })
 public class PartitionedRabbitAutoConfiguration {
+
+    private static void validateProducer(RabbitTemplate template, RabbitPublisherConfirm confirms) {
+        confirms.requireConfirmation();
+        ConnectionFactory factory = template.getConnectionFactory();
+        if (template.isUsePublisherConnection() && factory.getPublisherConnectionFactory() != null) {
+            factory = factory.getPublisherConnectionFactory();
+        }
+        if (template.isChannelTransacted() || !factory.isPublisherConfirms() || !factory.isPublisherReturns()) {
+            throw FrameworkException.configurationInvalid(
+                    "Partitioned RabbitMQ requires correlated confirms, returns and a non-transactional channel.");
+        }
+    }
 
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnProperty(
@@ -70,6 +85,7 @@ public class PartitionedRabbitAutoConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
+        @Lazy
         @ConditionalOnBean({RabbitTemplate.class, RabbitPublisherConfirm.class})
         PartitionedRabbitTemplate selectorPartitionedRabbitTemplate(
                 RabbitTemplate rabbitTemplate,
@@ -77,6 +93,7 @@ public class PartitionedRabbitAutoConfiguration {
                 PartitionedRabbitTopologyRegistry topologyRegistry,
                 MessageQueueSelector queueSelector
         ) {
+            validateProducer(rabbitTemplate, publisherConfirm);
             return new SelectorPartitionedRabbitTemplate(rabbitTemplate, publisherConfirm, topologyRegistry, queueSelector);
         }
 
@@ -125,8 +142,7 @@ public class PartitionedRabbitAutoConfiguration {
             @Bean
             @ConditionalOnMissingBean
             MessageQueueSelector missingConsistentHashDependency() {
-                throw new FrameworkException(
-                        MessageError.CONFIGURATION_INVALID,
+                throw FrameworkException.dependencyMissing(
                         "Rabbit partitioned consistent-hash selector requires Guava on the application classpath."
                 );
             }
@@ -153,12 +169,14 @@ public class PartitionedRabbitAutoConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
+        @Lazy
         @ConditionalOnBean({RabbitTemplate.class, RabbitPublisherConfirm.class})
         PartitionedRabbitTemplate consistentHashPluginPartitionedRabbitTemplate(
                 RabbitTemplate rabbitTemplate,
                 RabbitPublisherConfirm publisherConfirm,
                 PartitionedRabbitTopologyRegistry topologyRegistry
         ) {
+            validateProducer(rabbitTemplate, publisherConfirm);
             return new ConsistentHashPluginPartitionedRabbitTemplate(rabbitTemplate, publisherConfirm, topologyRegistry);
         }
     }

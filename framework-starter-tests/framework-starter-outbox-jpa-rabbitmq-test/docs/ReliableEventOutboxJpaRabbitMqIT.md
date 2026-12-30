@@ -6,8 +6,9 @@
 
 - `IntegrationEventOutbox` 使用 `reliable` 模式。
 - outbox persistence port 使用 Spring Data JPA 实现，测试数据库为 H2。
-- `IntegrationEventPublisher` 使用 `PartitionedIntegrationEventPublisher`。
-- RabbitMQ 生产者使用 `publisher-confirm` 模式。
+- `PartitionedOperations` 由 RabbitMQ 分区模板实现，单条发布必须等待确认。
+- 使用 `framework.rabbitmq.producer.reliability-mode=publisher-confirm`。
+- `shouldRejectUnconfirmedReliablePortEvenWithLazyInitialization` 移除发送确认配置并开启全局延迟初始化，验证 reliable 默认发布器仍在启动阶段拒绝不满足确认契约的模板。
 - 同一分区队列注册两个消费者时，仅有一个 active consumer 消费该分区的消息。
 
 测试入口为：
@@ -30,7 +31,8 @@ persistence/
 其中：
 
 - `IntegrationEventOutboxJpaRepository` 继承 Spring Data JPA 的 `JpaRepository`。
-- `IntegrationEventOutboxJpaPersistenceRepository` 实现 `OutboxClaimRepository` 并通过聚合查询准备认领元数据。
+- 可靠 Outbox 在追加时创建待发布信封。测试模块使用 `IntegrationEventOutboxJpaMapStructMapper` 双向映射实体和信封，原样保留 JSON 和认领令牌。MapStruct 及共享 `MapStructConfig` 由测试适配器直接声明依赖。
+- `IntegrationEventOutboxJpaPersistenceRepository` 实现 `IntegrationEventOutboxRepository` 并通过聚合查询准备认领元数据。
 - `JpaOutboxTestAutoConfiguration` 负责实体扫描、JPA repository 扫描和 persistence port 装配。
 - 每个 Spring 上下文使用独立的 H2 内存数据库，避免两个测试消费者共享应用内数据库状态。
 - RabbitMQ 由 Testcontainers 创建，两个 Spring 上下文连接同一个真实 broker。
@@ -116,7 +118,7 @@ CONSUMPTION_PROBE.invocationCount()
 - `batchSequence` 依次为 `0` 到 `19`。
 - 所有记录状态为 `PENDING`。
 - `retryCount` 为 `0`，`publishedAt` 为 `null`。
-- 每条记录均保存了序列化后的 payload。
+- 每条记录均保存原始 JSON，待发布时 claimToken 为空。
 - `taskExecutor.pendingTaskCount()` 为 `1`，表示 after-commit signal 已产生但尚未执行。
 - `CONSUMPTION_PROBE.invocationCount()` 为 `0`，表示消费者尚未收到消息。
 - RabbitMQ 分区队列的 message count 为 `0`，表示 publisher 尚未运行。
@@ -161,12 +163,12 @@ partitioned_queue.reliable-event-outbox-test.0
 IntegrationEventOutboxSignalListener
   -> IntegrationEventOutboxPublisher.publish(batchId)
   -> JPA claim: PENDING -> PUBLISHING
-  -> IntegrationEventOutboxPersistenceMapper 反序列化事件
-  -> PartitionedIntegrationEventPublisher.publishAll
-  -> PartitionedOperations.convertAndSendBatch (one event per call)
-  -> RabbitTemplate
-  -> RabbitMQ publisher confirm
-  -> JPA update: PUBLISHING -> PUBLISHED
+  -> OutboxEnvelopeValidator.validateClaimedBatch 校验整批身份和 JSON
+  -> 核对剩余租约和任务预算，逐条发送并等待确认
+  -> PartitionedOperations.convertAndSend (payloadSupplier 提取原始 JSON 字节)
+  -> RabbitTemplate.send
+  -> RabbitMQ publisher confirm，成功后才能开始下一条
+  -> 整批确认后按原令牌提交 JPA update: PUBLISHING -> PUBLISHED
 ```
 
 测试停在第二个断点时，查看：
@@ -192,11 +194,11 @@ CONSUMPTION_PROBE.countByConsumer()
 
 ## 用例判定依据
 
-在 shouldReplayRenamedHistoricalEventOnlyAfterIdentityIsRepaired 中，第二条记录使用已改名的类和旧字段。先令旧载荷 ID 与信封不一致，检查队列为空、重试次数加一。修复测试数据后再次补偿，按顺序读取 first、legacy 两条消息，核对事件类型、聚合 ID、原载荷及纳秒级时间。
+在 `shouldPublishEntireBatchOnlyAfterIdentityIsRepaired` 中，两条消息使用同一聚合类型和不同聚合 ID。为第二条消息增加包含中文、空白和 1.00 的扩展字段，再令载荷 ID 与信封不一致，调用 `publishForRecovery`，断言 `100500 ENVELOPE_INVALID`，队列为空。再次通过补偿入口投递，检查队列仍为空、累计重试两次。修复测试数据后再次补偿，按顺序读取 first、second 两条消息，核对事件类型、聚合 ID、原载荷及纳秒级时间。
 
 在 shouldSkipInconsistentBatchesBeforePagingAndResumeAfterRepair 中，将每页上限设为 1。观察混合状态、重试次数冲突和分裂令牌的三批记录保持原状，正常待发布批次先发出，正常过期批次成功回收，inconsistent_batch 计数增加。修复重试次数后再次扫描，最终仅收到三个正常批次共六条事件。
 
-在 EventObservations.onStop 检查发送和接收的事件摘要集合一致，聚合 ID 和交换机也仅出现摘要。通过 SimpleMeterRegistry 核对溢出拒绝的 ACK 与 NACK、解绑后的退回、死信入队与回放后的深度。Broker 恢复后第一次扫描剩一个批次，三次扫描后积压清零。降低重试上限时隔离一次，失败批次数为一。手动采样场景调用 RabbitMonitor.refresh()。分类重试场景另启用定时采样，验证死信深度从 2 降到 0。测试处理器通过 Spring AMQP 的发送和接收上下文传递测试头，验证四次传播、四次发布和确认等待、八次监听器作用域及六次失败。溢出拒绝时发布和确认观测均记录错误。未接入外部追踪或指标后端。
+在 EventObservations.onStop 检查发送和接收的事件摘要集合一致，聚合 ID 和交换机也仅出现摘要。通过 SimpleMeterRegistry 核对溢出拒绝的 ACK 与 NACK、解绑后的退回、Outbox 操作计数、扫描耗时和心跳。通过数据库核对 Broker 恢复后第一次扫描剩一个批次，后续扫描发布全部批次。降低重试上限时隔离一次，失败批次数为一。仅测试代码调用 Channel.messageCount 检查 Broker 实际队列深度。分类重试场景的死信从 2 条降到 0 条。中断重投场景拒绝后死信队列有 1 条、普通队列为 0，回放确认后两者均为 0。测试处理器通过 Spring AMQP 的发送和接收上下文传递测试头，验证四次传播、四次发布和确认等待、八次监听器作用域及六次失败。溢出拒绝时发布和确认观测均记录错误。未接入外部追踪或指标后端。
 
 ### 自动配置与持久化实现
 
@@ -204,8 +206,8 @@ CONSUMPTION_PROBE.countByConsumer()
 
 ```text
 IntegrationEventOutbox -> ReliableIntegrationEventOutbox
-IntegrationEventPublisher -> PartitionedIntegrationEventPublisher
-IntegrationEventOutboxPersistenceRepository -> IntegrationEventOutboxJpaPersistenceRepository
+PartitionedOperations -> PartitionedRabbitTemplate (publisher-confirm)
+IntegrationEventOutboxRepository -> IntegrationEventOutboxJpaPersistenceRepository
 ```
 
 这证明配置选择的是 reliable outbox、分区 publisher 和 JPA persistence adapter，而不是 direct、no-op 或其它存储实现。
@@ -225,6 +227,8 @@ RabbitMQ：0 条待消费消息
 
 ### Publisher Confirm 与状态完成
 
+在 `shouldPublishEntireBatchOnlyAfterIdentityIsRepaired` 中核对数据库与 Broker 正文字节、内容类型、UTF-8 编码、分区键和 Java 类型头缺失。在 `shouldReplayConfirmedPrefixAfterMandatoryReturnAndApplyEachEventOnce` 中逐条比较首次投递及重试消息与数据库原文。
+
 释放 signal 后，分区发布器按顺序逐条等待 broker confirm。遇到 NACK、returned message 或 confirm 超时会停止后续发送并抛出异常，整批不会标记为 `PUBLISHED`。先前已确认的事件可能在重试时再次投递。
 
 最终同时观察到 20 条记录全部为 `PUBLISHED`、`publishedAt` 非空且消费者收到全部事件，可以判定本次正向发布获得 broker ACK 并完成 outbox 状态更新。
@@ -243,7 +247,7 @@ RabbitMQ：0 条待消费消息
 
 手工核对时在 JPA 适配器的 `verifyBatch` 方法检查命中行数，在独立事务提交后检查 `claimToken`、`retryCount`、`lastError` 和 `status`。冲突返回零行，部分命中抛错后没有已提交的部分状态。
 
-## 故障演练与边界迁移
+## 故障演练与边界验证
 
 沿用上面的 Maven 命令。所有停服、解绑及溢出操作只对测试创建的 RabbitMQ 容器执行。自动恢复 broker 和绑定。手工观测时在对应方法断点查看数据库行、通道消息和确认结果。
 
@@ -255,7 +259,7 @@ RabbitMQ：0 条待消费消息
 | `shouldRetryClassifiedListenerFailuresThenDeadLetterAndContinue` | 真实监听器按异常原因分类，短暂故障第三次成功，持续故障三次耗尽，永久错误只执行一次，后续消息正常消费。固定退避 80 ms，逐次断言至少 70 ms。核对两条死信的事件 ID 和 x-death，逐条 ACK。 |
 | `shouldRedeliverUnackedEventThenDeadLetterAndReplayWithOriginalIdentity` | 未 ACK 关闭消费通道，检查 redeliver。拒绝且不重排，验证死信 x-death。确认回放后 ACK，校验原始事件 ID、载荷及空队列。 |
 | `shouldQuarantinePendingBatchAfterRetryLimitIsLowered` | 已重试一次后上限从 3 降为 1，重复扫描后全批 FAILED、RETRY_LIMIT_REACHED，次数保持 1，无消费。 |
-| `shouldStopOversizedHistoryWithoutSplittingTheAggregate` | 写入 20 条后降为每批 1 条，新批超限被拒绝，存量整批 FAILED、BATCH_TOO_LARGE，次数保持 0，无消费。 |
+| `shouldStopOversizedBatchWithoutSplittingTheAggregate` | 写入 20 条后降为每批 1 条，新批超限被拒绝，存量整批 FAILED、BATCH_TOO_LARGE，次数保持 0，无消费。 |
 
 ## 当前边界
 

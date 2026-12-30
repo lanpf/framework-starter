@@ -2,7 +2,9 @@ package com.cloud.framework.starter.autoconfigure.conversion;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Modifier;
 import java.time.Instant;
 import java.util.Date;
 import org.junit.jupiter.api.Test;
@@ -12,7 +14,9 @@ import org.springframework.core.convert.support.GenericConversionService;
 
 class Jsr310ConversionAutoConfigurationTest {
     @Test
-    void shouldRegisterConvertersAfterInitializationUnderOriginalBeanName() {
+    void shouldRegisterConvertersFromStaticBeanFactory() throws NoSuchMethodException {
+        var method = Jsr310ConversionAutoConfiguration.class.getMethod("jsr310ConverterRegistryPostProcessor");
+        assertTrue(Modifier.isStatic(method.getModifiers()));
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             context.register(Jsr310ConversionAutoConfiguration.class);
             context.registerBean(GenericConversionService.class);

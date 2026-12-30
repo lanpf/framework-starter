@@ -5,6 +5,7 @@ import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import lombok.Getter;
@@ -20,6 +21,15 @@ import java.util.List;
 @Validated
 @ConfigurationProperties(prefix = "framework.outbox.integration-event")
 public class IntegrationEventOutboxProperties {
+    public static final String DIRECT = "direct";
+    public static final String RELIABLE = "reliable";
+
+    // Match the same values as ConditionalOnProperty, including case-insensitive spelling.
+    @Setter
+    @NotNull
+    @Pattern(regexp = "(?i)(" + DIRECT + "|" + RELIABLE + ")")
+    private String mode = DIRECT;
+
     @Valid
     private final Async async = new Async();
 

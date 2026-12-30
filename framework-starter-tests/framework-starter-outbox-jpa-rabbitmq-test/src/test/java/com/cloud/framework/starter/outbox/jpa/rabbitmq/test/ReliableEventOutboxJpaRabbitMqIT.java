@@ -4,15 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
+import com.cloud.framework.message.PartitionedOperations;
 import com.cloud.framework.kernel.error.FrameworkException;
 import com.cloud.framework.message.error.MessageError;
 import com.cloud.framework.message.integration.IntegrationEvent;
 import com.cloud.framework.message.integration.IntegrationEventMessageHeaders;
 import com.cloud.framework.message.integration.IntegrationEventOutbox;
-import com.cloud.framework.message.integration.IntegrationEventPublisher;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.listener.PartitionedRabbitListener;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.support.PartitionedRabbitMessageSupport;
-import com.cloud.framework.starter.message.rabbitmq.reliability.RabbitMonitor;
 import com.cloud.framework.starter.message.rabbitmq.reliability.RabbitPublisherConfirm;
 import com.cloud.framework.starter.outbox.IntegrationEventOutboxProperties;
 import com.cloud.framework.starter.outbox.jpa.rabbitmq.test.config.JpaOutboxTestAutoConfiguration;
@@ -20,14 +19,10 @@ import com.cloud.framework.starter.outbox.jpa.rabbitmq.test.persistence.Integrat
 import com.cloud.framework.starter.outbox.jpa.rabbitmq.test.persistence.IntegrationEventOutboxJpaPersistenceRepository;
 import com.cloud.framework.starter.outbox.jpa.rabbitmq.test.persistence.IntegrationEventOutboxJpaRepository;
 import com.cloud.framework.starter.outbox.jpa.rabbitmq.test.support.PausableAsyncTaskExecutor;
-import com.cloud.framework.starter.outbox.persistence.HistoricalEventReader;
-import com.cloud.framework.starter.outbox.persistence.IntegrationEventOutboxEnvelopePersistenceRepository;
 import com.cloud.framework.starter.outbox.persistence.OutboxClaim;
-import com.cloud.framework.starter.outbox.persistence.OutboxClaimRepository;
+import com.cloud.framework.starter.outbox.persistence.IntegrationEventOutboxRepository;
 import com.cloud.framework.starter.outbox.persistence.OutboxFailure;
 import com.cloud.framework.starter.outbox.persistence.OutboxStatus;
-import com.cloud.framework.starter.outbox.persistence.mapstruct.IntegrationEventOutboxPayloadConverter;
-import com.cloud.framework.starter.outbox.publisher.PartitionedIntegrationEventPublisher;
 import com.cloud.framework.starter.outbox.reliable.IntegrationEventOutboxFallbackPublisher;
 import com.cloud.framework.starter.outbox.reliable.IntegrationEventOutboxPublisher;
 import com.cloud.framework.starter.outbox.reliable.ReliableIntegrationEventOutbox;
@@ -43,6 +38,7 @@ import io.micrometer.observation.ObservationRegistry;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Clock;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -59,10 +55,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.stream.IntStream;
 import lombok.AllArgsConstructor;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -74,21 +69,19 @@ import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.amqp.rabbit.listener.RabbitListenerEndpointRegistry;
 import org.springframework.amqp.rabbit.support.micrometer.RabbitMessageReceiverContext;
 import org.springframework.amqp.rabbit.support.micrometer.RabbitMessageSenderContext;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.autoconfigure.amqp.RabbitRetryTemplateCustomizer;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.retry.policy.SimpleRetryPolicy;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.RabbitMQContainer;
@@ -179,7 +172,7 @@ class ReliableEventOutboxJpaRabbitMqIT {
 
         appendInTransaction(context, batch);
         assertThat(executor.pendingTaskCount()).isOne();
-        OutboxClaimRepository claims = context.getBean(OutboxClaimRepository.class);
+        IntegrationEventOutboxRepository claims = context.getBean(IntegrationEventOutboxRepository.class);
         OutboxClaim abandoned = new OutboxClaim("event-0", "abandoned", EVENT_COUNT.longValue(), 0);
         assertThat(claims.claim(abandoned, Instant.EPOCH)).isTrue();
         fallback.publish(1, 3);
@@ -198,7 +191,7 @@ class ReliableEventOutboxJpaRabbitMqIT {
     void shouldFenceConcurrentClaimsAndRollBackPartialUpdates() throws Exception {
         ConfigurableApplicationContext context = startContext("ownership");
         appendInTransaction(context, events());
-        OutboxClaimRepository claims = context.getBean(OutboxClaimRepository.class);
+        IntegrationEventOutboxRepository claims = context.getBean(IntegrationEventOutboxRepository.class);
         IntegrationEventOutboxJpaRepository rows = context.getBean(IntegrationEventOutboxJpaRepository.class);
         Instant sameTime = Instant.parse("2026-01-01T00:00:00Z");
         OutboxClaim a = new OutboxClaim("event-0", "a", EVENT_COUNT.longValue(), 0);
@@ -246,15 +239,16 @@ class ReliableEventOutboxJpaRabbitMqIT {
     void shouldPersistOnlySafeFailureReasonsAndStopAtTheRetryLimit() {
         ConfigurableApplicationContext context = startContext("exhausted");
         appendInTransaction(context, events());
-        OutboxClaimRepository claims = context.getBean(OutboxClaimRepository.class);
+        IntegrationEventOutboxRepository claims = context.getBean(IntegrationEventOutboxRepository.class);
         IntegrationEventOutboxJpaRepository rows = context.getBean(IntegrationEventOutboxJpaRepository.class);
         AtomicInteger attempts = new AtomicInteger();
-        IntegrationEventPublisher unavailable = event -> {
+        PartitionedOperations unavailable = new AfterSend(null, () -> {
             attempts.incrementAndGet();
             throw new IllegalStateException("private broker diagnostic");
-        };
+        });
         IntegrationEventOutboxPublisher publisher = new IntegrationEventOutboxPublisher(claims,
-                context.getBean(IntegrationEventOutboxPayloadConverter.class), unavailable, Clock.systemUTC());
+                unavailable, Clock.systemUTC(),
+                context.getBean(IntegrationEventOutboxProperties.class).getRecovery());
         for (int attempt = 1; attempt <= 2; attempt++) {
             assertThatThrownBy(() -> publisher.publishForRecovery("event-0", 2))
                     .isInstanceOf(IllegalStateException.class).hasMessage("private broker diagnostic");
@@ -287,7 +281,7 @@ class ReliableEventOutboxJpaRabbitMqIT {
                     correlation -> template.convertAndSend("", queue, "payload", correlation));
             send.run();
             assertThatThrownBy(send::run).isInstanceOf(FrameworkException.class)
-                    .hasFieldOrPropertyWithValue("errorCode", MessageError.PUBLISHER_CONFIRM_FAILED.errorCode());
+                    .hasFieldOrPropertyWithValue("errorCode", MessageError.SEND_CONFIRMATION_FAILED.errorCode());
             await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
                 SimpleMeterRegistry meters = context.getBean(SimpleMeterRegistry.class);
                 assertThat(meters.get("framework.rabbitmq.publisher").tag("outcome", "ack").counter().count()).isOne();
@@ -305,15 +299,15 @@ class ReliableEventOutboxJpaRabbitMqIT {
     void shouldSkipInconsistentBatchesBeforePagingAndResumeAfterRepair() {
         ConfigurableApplicationContext context = startContext("inconsistent");
         IntegrationEventOutboxJpaRepository rows = context.getBean(IntegrationEventOutboxJpaRepository.class);
-        OutboxClaimRepository claims = context.getBean(OutboxClaimRepository.class);
+        IntegrationEventOutboxRepository claims = context.getBean(IntegrationEventOutboxRepository.class);
         IntegrationEventOutboxFallbackPublisher fallback = context.getBean(IntegrationEventOutboxFallbackPublisher.class);
         List<TestIntegrationEvent> batch = events();
         for (int index = 0; index < 10; index += 2) {
             appendInTransaction(context, batch.subList(index, index + 2));
         }
         Instant old = Instant.now().minusSeconds(600);
-        List<IntegrationEventOutboxDO> history = rows.findAll();
-        for (IntegrationEventOutboxDO row : history) {
+        List<IntegrationEventOutboxDO> batches = rows.findAll();
+        for (IntegrationEventOutboxDO row : batches) {
             row.setUpdatedAt(old);
             switch (row.getEventId()) {
                 case "event-0" -> row.setStatus(OutboxStatus.PUBLISHED);
@@ -329,9 +323,10 @@ class ReliableEventOutboxJpaRabbitMqIT {
                 default -> { }
             }
         }
-        rows.saveAllAndFlush(history);
+        rows.saveAllAndFlush(batches);
         assertThat(claims.prepareClaim("event-0", "owner")).isEmpty();
         assertThat(claims.prepareClaim("event-2", "owner")).isEmpty();
+        assertThat(claims.findPendingBatchIds(1)).containsExactly("event-6");
         assertThat(claims.findExpiredClaims(Instant.now(), 1))
                 .containsExactly(new OutboxClaim("event-8", "expired", 2L, 0));
         assertThat(claims.hasInconsistentBatches()).isTrue();
@@ -357,7 +352,7 @@ class ReliableEventOutboxJpaRabbitMqIT {
     }
 
     @Test
-    void shouldStopOversizedHistoryWithoutSplittingTheAggregate() {
+    void shouldStopOversizedBatchWithoutSplittingTheAggregate() {
         ConfigurableApplicationContext context = startContext("oversized");
         appendInTransaction(context, events());
         context.getBean(IntegrationEventOutboxProperties.class).getRecovery().setMaxEventsPerBatch(1);
@@ -401,12 +396,10 @@ class ReliableEventOutboxJpaRabbitMqIT {
         listeners.start();
         fallback.publish(2, 3);
         SimpleMeterRegistry meters = context.getBean(SimpleMeterRegistry.class);
-        assertThat(meters.get("framework.outbox.pending").gauge().value()).isOne();
-        assertThat(meters.get("framework.outbox.oldest.pending.seconds").gauge().value()).isNotNegative();
         assertThat(rows.findAll()).filteredOn(row -> row.getStatus() == OutboxStatus.PUBLISHED).hasSize(2);
         fallback.publish(2, 3);
         fallback.publish(2, 3);
-        assertThat(meters.get("framework.outbox.pending").gauge().value()).isZero();
+        assertThat(meters.get("framework.outbox.scan.last.seconds").gauge().value()).isPositive();
         assertThat(meters.get("framework.outbox.scan").timer().count()).isEqualTo(3);
         assertThat(meters.get("framework.outbox.operations").tag("outcome", "published").counter().count()).isEqualTo(3);
         assertThat(rows.findAll()).extracting(IntegrationEventOutboxDO::getStatus).containsOnly(OutboxStatus.PUBLISHED);
@@ -423,14 +416,13 @@ class ReliableEventOutboxJpaRabbitMqIT {
         String queue = PartitionedRabbitMessageSupport.queue(DESTINATION, 0);
         String exchange = PartitionedRabbitMessageSupport.exchange(DESTINATION);
         String key = PartitionedRabbitMessageSupport.indexBindingKey(0);
-        IntegrationEventPublisher real = context.getBean(IntegrationEventPublisher.class);
+        PartitionedOperations real = context.getBean(PartitionedOperations.class);
         IntegrationEventOutboxJpaRepository rows = context.getBean(IntegrationEventOutboxJpaRepository.class);
         List<TestIntegrationEvent> batch = events();
         appendInTransaction(context, batch);
         try (Connection connection = connect(); Channel channel = connection.createChannel()) {
             AtomicInteger attempts = new AtomicInteger();
-            IntegrationEventPublisher interrupted = event -> {
-                real.publishAll(List.of(event));
+            PartitionedOperations interrupted = new AfterSend(real, () -> {
                 if (attempts.incrementAndGet() == 1) {
                     try {
                         channel.queueUnbind(queue, exchange, key);
@@ -438,14 +430,15 @@ class ReliableEventOutboxJpaRabbitMqIT {
                         throw new UncheckedIOException(failure);
                     }
                 }
-            };
+            });
             IntegrationEventOutboxPublisher publisher = new IntegrationEventOutboxPublisher(
-                    context.getBean(OutboxClaimRepository.class),
-                    context.getBean(IntegrationEventOutboxPayloadConverter.class), interrupted, Clock.systemUTC());
+                    context.getBean(IntegrationEventOutboxRepository.class),
+                    interrupted, Clock.systemUTC(),
+                    context.getBean(IntegrationEventOutboxProperties.class).getRecovery());
             try {
                 assertThatThrownBy(() -> publisher.publish("event-0"))
                         .isInstanceOf(FrameworkException.class)
-                        .hasFieldOrPropertyWithValue("errorCode", MessageError.MESSAGE_RETURNED.errorCode());
+                        .hasFieldOrPropertyWithValue("errorCode", MessageError.MESSAGE_UNROUTABLE.errorCode());
                 await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
                         assertThat(context.getBean(SimpleMeterRegistry.class).get("framework.rabbitmq.publisher")
                                 .tag("outcome", "returned").counter().count()).isOne());
@@ -466,6 +459,8 @@ class ReliableEventOutboxJpaRabbitMqIT {
             for (int index = 0; index <= EVENT_COUNT; index++) {
                 GetResponse message = receive(channel, queue);
                 String id = eventId(message);
+                assertThat(message.getBody()).isEqualTo(rows.findById(id).orElseThrow().getPayload()
+                        .getBytes(StandardCharsets.UTF_8));
                 delivered.add(id);
                 try {
                     tx.executeWithoutResult(status -> {
@@ -486,45 +481,53 @@ class ReliableEventOutboxJpaRabbitMqIT {
     }
 
     @Test
-    void shouldReplayRenamedHistoricalEventOnlyAfterIdentityIsRepaired() throws Exception {
-        ConfigurableApplicationContext context = startContext("history");
+    void shouldPublishEntireBatchOnlyAfterIdentityIsRepaired() throws Exception {
+        ConfigurableApplicationContext context = startContext("identity");
         context.getBean(RabbitListenerEndpointRegistry.class).stop();
         IntegrationEventOutboxJpaRepository rows = context.getBean(IntegrationEventOutboxJpaRepository.class);
         IntegrationEventOutboxFallbackPublisher fallback = context.getBean(IntegrationEventOutboxFallbackPublisher.class);
         Instant occurredAt = Instant.parse("2021-03-02T01:02:03.123456789Z");
         appendInTransaction(context, List.of(
                 new TestIntegrationEvent("first", occurredAt, DESTINATION, "aggregate-1", "first"),
-                new TestIntegrationEvent("legacy", occurredAt, DESTINATION, "aggregate-1", "original")));
-        IntegrationEventOutboxDO historical = rows.findById("legacy").orElseThrow();
-        historical.setEventClassName("legacy.events.RenamedEvent");
-        String payload = """
-                {"oldId":"legacy","time":"2021-03-02T01:02:03.123456789Z",
-                 "topic":"reliable-event-outbox-test","owner":"aggregate-1","body":"original"}
-                """;
-        historical.setPayload(payload.replace("legacy", "different"));
-        rows.saveAndFlush(historical);
+                new TestIntegrationEvent("second", occurredAt, DESTINATION, "aggregate-2", "original")));
+        IntegrationEventOutboxDO secondRow = rows.findById("second").orElseThrow();
+        // The additional field has no Java property. Rebinding or reformatting would change the bytes.
+        String payload = secondRow.getPayload().replaceFirst("\\{", "{  \"detail\": [\"中文\", 1.00], ");
+        secondRow.setPayload(payload.replace("second", "different"));
+        rows.saveAndFlush(secondRow);
+        IntegrationEventOutboxPublisher publisher = context.getBean(IntegrationEventOutboxPublisher.class);
+        assertThatThrownBy(() -> publisher.publishForRecovery("first", 3))
+                .isInstanceOf(FrameworkException.class)
+                .hasFieldOrPropertyWithValue("errorCode", "100500")
+                .hasFieldOrPropertyWithValue("errorMessage", "FRAMEWORK: Outbox envelope is invalid")
+                .hasMessageNotContaining("original").hasNoCause();
+        assertQueueMessageCount(context, 0);
         fallback.publish(1, 3);
         assertQueueMessageCount(context, 0);
-        historical = rows.findById("legacy").orElseThrow();
-        assertThat(historical.getStatus()).isEqualTo(OutboxStatus.PENDING);
-        assertThat(historical.getRetryCount()).isOne();
-        assertThat(historical.getLastError()).isEqualTo("FALLBACK_FAILED");
-        historical.setPayload(payload);
-        rows.saveAndFlush(historical);
+        secondRow = rows.findById("second").orElseThrow();
+        assertThat(secondRow.getStatus()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(secondRow.getRetryCount()).isEqualTo(2);
+        assertThat(secondRow.getLastError()).isEqualTo("FALLBACK_FAILED");
+        secondRow.setPayload(payload);
+        rows.saveAndFlush(secondRow);
         fallback.publish(1, 3);
-        assertThat(rows.findById("legacy").orElseThrow().getStatus()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(rows.findById("second").orElseThrow().getStatus()).isEqualTo(OutboxStatus.PUBLISHED);
         String queue = PartitionedRabbitMessageSupport.queue(DESTINATION, 0);
         try (Connection connection = connect(); Channel channel = connection.createChannel()) {
             assertThat(eventId(receive(channel, queue))).isEqualTo("first");
             GetResponse replay = receive(channel, queue);
-            assertThat(eventId(replay)).isEqualTo("legacy");
+            assertThat(eventId(replay)).isEqualTo("second");
+            assertThat(replay.getBody()).isEqualTo(payload.getBytes(StandardCharsets.UTF_8));
+            assertThat(replay.getProps().getContentType()).isEqualTo("application/json");
+            assertThat(replay.getProps().getContentEncoding()).isEqualTo("UTF-8");
+            assertThat(replay.getProps().getHeaders()).doesNotContainKeys("__TypeId__", "__ContentTypeId__", "__KeyTypeId__");
+            assertThat(replay.getProps().getHeaders().get("x-partition-key").toString()).isEqualTo("aggregate-2");
             assertThat(replay.getProps().getHeaders().get(IntegrationEventMessageHeaders.EVENT_TYPE).toString())
-                    .isEqualTo("TestIntegrationEvent");
-            TestIntegrationEvent restored = context.getBean(ObjectMapper.class)
-                    .readValue(replay.getBody(), TestIntegrationEvent.class);
-            assertThat(restored.getOccurredAt()).isEqualTo(occurredAt);
-            assertThat(restored.getPayload()).isEqualTo("original");
-            assertThat(restored.getAggregateId()).isEqualTo("aggregate-1");
+                    .isEqualTo("order.created");
+            var body = context.getBean(ObjectMapper.class).readTree(replay.getBody());
+            assertThat(Instant.parse(body.get("occurredAt").textValue())).isEqualTo(occurredAt);
+            assertThat(body.get("payload").textValue()).isEqualTo("original");
+            assertThat(body.get("aggregateId").textValue()).isEqualTo("aggregate-2");
             channel.basicAck(replay.getEnvelope().getDeliveryTag(), true);
         }
     }
@@ -533,14 +536,11 @@ class ReliableEventOutboxJpaRabbitMqIT {
     void shouldRetryClassifiedListenerFailuresThenDeadLetterAndContinue() throws Exception {
         ConfigurableApplicationContext context = startContext("classified");
         EventObservations probe = context.getBean(EventObservations.class);
-        SimpleMeterRegistry meters = context.getBean(SimpleMeterRegistry.class);
         appendInTransaction(context, events().subList(0, 4));
         assertThat(context.getBean(IntegrationEventOutboxPublisher.class).publish("event-0")).isTrue();
 
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
             assertThat(CONSUMPTION_PROBE.eventIds()).containsExactlyInAnyOrder("event-0", "event-3");
-            assertThat(meters.get("framework.rabbitmq.dead.letters").gauge().value()).isEqualTo(2);
-            assertThat(meters.get("framework.rabbitmq.sample.valid").gauge().value()).isOne();
             assertThat(probe.attemptFailures.get()).isEqualTo(6);
         });
         assertThat(probe.attempts.get("event-0")).hasSize(3);
@@ -559,6 +559,7 @@ class ReliableEventOutboxJpaRabbitMqIT {
         assertThat(probe.publisherStops.get()).isEqualTo(4);
         String dlq = PartitionedRabbitMessageSupport.deadLetterQueue(DESTINATION, 0);
         try (Connection connection = connect(); Channel channel = connection.createChannel()) {
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(channel.messageCount(dlq)).isEqualTo(2));
             for (String id : List.of("event-1", "event-2")) {
                 GetResponse dead = receive(channel, dlq);
                 assertThat(eventId(dead)).isEqualTo(id);
@@ -567,8 +568,6 @@ class ReliableEventOutboxJpaRabbitMqIT {
             }
             assertThat(channel.messageCount(dlq)).isZero();
         }
-        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
-                assertThat(meters.get("framework.rabbitmq.dead.letters").gauge().value()).isZero());
         assertThat(CONSUMPTION_PROBE.invocationCount()).isEqualTo(2);
     }
 
@@ -590,12 +589,9 @@ class ReliableEventOutboxJpaRabbitMqIT {
                 assertThat(redelivery.getEnvelope().isRedeliver()).isTrue();
                 assertThat(eventId(redelivery)).isEqualTo("event-0");
                 retry.basicReject(redelivery.getEnvelope().getDeliveryTag(), false);
-                RabbitMonitor monitor = context.getBean(RabbitMonitor.class);
-                SimpleMeterRegistry meters = context.getBean(SimpleMeterRegistry.class);
                 await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
-                    assertThat(monitor.refresh()).isTrue();
-                    assertThat(meters.get("framework.rabbitmq.dead.letters").gauge().value()).isOne();
-                    assertThat(meters.get("framework.rabbitmq.ready").gauge().value()).isZero();
+                    assertThat(retry.messageCount(deadQueue)).isOne();
+                    assertThat(retry.messageCount(queue)).isZero();
                 });
                 GetResponse dead = receive(retry, deadQueue);
                 assertThat(eventId(dead)).isEqualTo("event-0");
@@ -610,8 +606,6 @@ class ReliableEventOutboxJpaRabbitMqIT {
                 retry.basicAck(dead.getEnvelope().getDeliveryTag(), false);
                 assertThat(retry.messageCount(deadQueue)).isZero();
                 assertThat(retry.messageCount(queue)).isZero();
-                assertThat(monitor.refresh()).isTrue();
-                assertThat(meters.get("framework.rabbitmq.dead.letters").gauge().value()).isZero();
             }
         }
     }
@@ -637,7 +631,7 @@ class ReliableEventOutboxJpaRabbitMqIT {
     void shouldQuarantinePendingBatchAfterRetryLimitIsLowered() {
         ConfigurableApplicationContext context = startContext("lowered");
         appendInTransaction(context, events());
-        OutboxClaimRepository claims = context.getBean(OutboxClaimRepository.class);
+        IntegrationEventOutboxRepository claims = context.getBean(IntegrationEventOutboxRepository.class);
         OutboxClaim claim = claims.prepareClaim("event-0", "previous").orElseThrow();
         assertThat(claims.claim(claim, Instant.now())).isTrue();
         assertThat(claims.fail(claim, Instant.now(), OutboxFailure.FALLBACK_FAILED, 3)).isTrue();
@@ -646,7 +640,6 @@ class ReliableEventOutboxJpaRabbitMqIT {
         fallback.publish(1, 1);
         fallback.publish(1, 1);
         SimpleMeterRegistry meters = context.getBean(SimpleMeterRegistry.class);
-        assertThat(meters.get("framework.outbox.failed").gauge().value()).isOne();
         assertThat(meters.get("framework.outbox.operations").tag("outcome", "limit_reached").counter().count()).isOne();
         assertThat(context.getBean(IntegrationEventOutboxJpaRepository.class).findAll()).hasSize(EVENT_COUNT)
                 .allSatisfy(row -> {
@@ -657,6 +650,19 @@ class ReliableEventOutboxJpaRabbitMqIT {
                     assertThat(row.getClaimToken()).isNull();
                 });
         assertThat(CONSUMPTION_PROBE.invocationCount()).isZero();
+    }
+
+    @Test
+    void shouldRejectUnconfirmedReliablePortEvenWithLazyInitialization() {
+        var settings = properties("missing-confirm");
+        settings.remove("framework.rabbitmq.producer.reliability-mode");
+        settings.put("spring.main.lazy-initialization", true);
+        assertThatThrownBy(() -> {
+            try (var context = new SpringApplicationBuilder(TestApplication.class)
+                    .web(WebApplicationType.NONE).properties(settings).run()) {
+                throw new AssertionError("Unexpected startup: " + context.getId());
+            }
+        }).hasStackTraceContaining("RabbitMQ confirmed sending requires publisher-confirm reliability mode");
     }
 
     private ConfigurableApplicationContext startContext(String consumerId) {
@@ -696,18 +702,32 @@ class ReliableEventOutboxJpaRabbitMqIT {
             properties.put("spring.rabbitmq.listener.simple.retry.multiplier", "1");
             properties.put("spring.rabbitmq.listener.simple.observation-enabled", true);
             properties.put("spring.rabbitmq.template.observation-enabled", true);
-            properties.put("framework.rabbitmq.metrics.sampling-enabled", true);
-            properties.put("framework.rabbitmq.metrics.sample-interval-millis", 250);
         }
         properties.put("test.consumer-id", consumerId);
         return properties;
     }
 
+    private record AfterSend(PartitionedOperations delegate, Runnable action) implements PartitionedOperations {
+        @Override
+        public <T> void convertAndSend(String destination, T source, Function<? super T, ?> body,
+                Function<? super T, Map<String, Object>> headers, Function<? super T, ?> key) {
+            if (delegate != null) {
+                delegate.convertAndSend(destination, source, body, headers, key);
+            }
+            action.run();
+        }
+
+        @Override
+        public <T> void convertAndSendBatch(String destination, List<T> sources, Function<? super T, ?> body,
+                Function<? super T, Map<String, Object>> headers, Function<? super T, ?> key) {
+            throw new AssertionError("Must check the remaining lease between sends");
+        }
+    }
+
     private void assertScenarioWiring(ConfigurableApplicationContext context) {
         assertThat(context.getBean(IntegrationEventOutbox.class)).isInstanceOf(ReliableIntegrationEventOutbox.class);
-        assertThat(context.getBean(IntegrationEventPublisher.class))
-                .isInstanceOf(PartitionedIntegrationEventPublisher.class);
-        assertThat(context.getBean(IntegrationEventOutboxEnvelopePersistenceRepository.class))
+        assertThat(context.getBean(PartitionedOperations.class)).isNotNull();
+        assertThat(context.getBean(IntegrationEventOutboxRepository.class))
                 .isInstanceOf(IntegrationEventOutboxJpaPersistenceRepository.class);
     }
 
@@ -735,11 +755,11 @@ class ReliableEventOutboxJpaRabbitMqIT {
             List<TestIntegrationEvent> events
     ) {
         List<IntegrationEventOutboxDO> outboxEvents = repository.findByBatchIdOrderByBatchSequenceAsc(
-                events.get(0).getEventId()
+                events.get(0).eventId()
         );
         assertThat(outboxEvents).hasSize(EVENT_COUNT);
         assertThat(outboxEvents).extracting(IntegrationEventOutboxDO::getBatchId)
-                .containsOnly(events.get(0).getEventId());
+                .containsOnly(events.get(0).eventId());
         assertThat(outboxEvents).extracting(IntegrationEventOutboxDO::getBatchSequence)
                 .containsExactlyElementsOf(IntStream.range(0, EVENT_COUNT).boxed().toList());
         assertThat(outboxEvents).extracting(IntegrationEventOutboxDO::getStatus)
@@ -782,7 +802,7 @@ class ReliableEventOutboxJpaRabbitMqIT {
     }
 
     private List<String> eventIds(List<TestIntegrationEvent> events) {
-        return events.stream().map(TestIntegrationEvent::getEventId).toList();
+        return events.stream().map(TestIntegrationEvent::eventId).toList();
     }
 
     static class EventObservations implements ObservationHandler<Observation.Context> {
@@ -848,27 +868,10 @@ class ReliableEventOutboxJpaRabbitMqIT {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
+    @EnableConfigurationProperties(TestConsumerProperties.class)
     @EnableRabbit
     @Import(JpaOutboxTestAutoConfiguration.class)
     static class TestApplication {
-        private record LegacyEvent(String oldId, Instant time, String topic, String owner, String body) {}
-
-        @Bean
-        HistoricalEventReader historicalEventReader(ObjectMapper mapper) {
-            return new HistoricalEventReader() {
-                @Override
-                public String eventClassName() {
-                    return "legacy.events.RenamedEvent";
-                }
-
-                @Override
-                public IntegrationEvent read(String payload) throws IOException {
-                    LegacyEvent old = mapper.readValue(payload, LegacyEvent.class);
-                    return new TestIntegrationEvent(old.oldId(), old.time(), old.topic(), old.owner(), old.body());
-                }
-            };
-        }
-
         @Bean
         SimpleMeterRegistry testMeters() {
             return new SimpleMeterRegistry();
@@ -891,12 +894,6 @@ class ReliableEventOutboxJpaRabbitMqIT {
         }
 
         @Bean
-        @ConditionalOnProperty(name = "test.consumer-id", havingValue = "classified")
-        ThreadPoolTaskScheduler sampleScheduler() {
-            return new ThreadPoolTaskScheduler();
-        }
-
-        @Bean
         RabbitRetryTemplateCustomizer classifiedRetries() {
             return (target, template) -> {
                 if (target == RabbitRetryTemplateCustomizer.Target.LISTENER) {
@@ -907,21 +904,20 @@ class ReliableEventOutboxJpaRabbitMqIT {
 
         @Bean
         TestIntegrationEventListener testIntegrationEventListener(
-                @Value("${test.consumer-id}") String consumerId, EventObservations probe, ObservationRegistry registry
+                TestConsumerProperties properties, EventObservations probe, ObservationRegistry registry
         ) {
-            return new TestIntegrationEventListener(consumerId, probe, registry);
+            return new TestIntegrationEventListener(properties.consumerId(), probe, registry);
         }
     }
 
-    @Getter
-    @NoArgsConstructor
-    @AllArgsConstructor
-    public static class TestIntegrationEvent implements IntegrationEvent {
-        private String eventId;
-        private Instant occurredAt;
-        private String aggregateType;
-        private String aggregateId;
-        private String payload;
+    public record TestIntegrationEvent(
+            String eventId, Instant occurredAt, String aggregateType, String aggregateId,
+            String payload
+    ) implements IntegrationEvent<String> {
+        @Override
+        public String eventType() {
+            return "order.created";
+        }
     }
 
     static class TransientFailure extends RuntimeException {}
@@ -939,16 +935,16 @@ class ReliableEventOutboxJpaRabbitMqIT {
                 if (current != null && "framework.rabbitmq.event".equals(current.getContext().getName())) {
                     probe.scoped.incrementAndGet();
                 }
-                List<Long> attempts = probe.attempts.computeIfAbsent(event.getEventId(), key -> new CopyOnWriteArrayList<>());
+                List<Long> attempts = probe.attempts.computeIfAbsent(event.eventId(), key -> new CopyOnWriteArrayList<>());
                 attempts.add(System.nanoTime());
-                if ("event-2".equals(event.getEventId())) {
+                if ("event-2".equals(event.eventId())) {
                     throw new IllegalArgumentException("Permanent test failure");
                 }
-                if ("event-1".equals(event.getEventId()) || ("event-0".equals(event.getEventId()) && attempts.size() < 3)) {
+                if ("event-1".equals(event.eventId()) || ("event-0".equals(event.eventId()) && attempts.size() < 3)) {
                     throw new TransientFailure();
                 }
             }
-            CONSUMPTION_PROBE.record(this.consumerId, event.getEventId());
+            CONSUMPTION_PROBE.record(this.consumerId, event.eventId());
         }
     }
 

@@ -17,6 +17,7 @@
 
 ## Scopes and versions
 
+- **DEP-BUILD-TOOLCHAIN-001** **[DEFAULT][BASELINE]** — Prefer the project's existing languages, build tools and runtimes for builds and verification. When adding a language or runtime solely for testing or verification, document which need the existing tools cannot meet.
 - **DEP-ADMISSION-REVIEW-001** **[REQUIRED][BASELINE]** — Before adding dependencies, assess maintenance, security, license, and dependency cost.
 - **DEP-MANAGED-DEPENDENCY-DECLARATION-001** **[REQUIRED][BASELINE]** — Modules directly declare dependencies whose APIs they use, with the appropriate scope. A dependency-management entry only manages the declaration.
 - **DEP-OVERLAP-001** **[REQUIRED][BASELINE]** — Do not add functionally overlapping dependencies when existing dependencies meet the need.

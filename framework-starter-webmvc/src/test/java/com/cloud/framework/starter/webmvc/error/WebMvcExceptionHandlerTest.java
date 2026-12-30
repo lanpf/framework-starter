@@ -11,19 +11,25 @@ import com.cloud.framework.kernel.error.FrameworkException;
 import com.cloud.framework.kernel.error.TechException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.hibernate.validator.messageinterpolation.ParameterMessageInterpolator;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.validation.beanvalidation.LocalValidatorFactoryBean;
+import org.springframework.validation.beanvalidation.MethodValidationPostProcessor;
+import org.springframework.validation.method.MethodValidationException;
+import org.springframework.validation.method.MethodValidationResult;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -46,8 +52,11 @@ class WebMvcExceptionHandlerTest {
             String technical = client.perform(get("/technical")).andExpect(status().isInternalServerError())
                     .andReturn().getResponse().getContentAsString();
             assertFailure(technical, RequestError.REQUEST_INVALID);
-            MvcResult unexpected = client.perform(get("/unexpected")).andExpect(status().isInternalServerError()).andReturn();
-            assertFailure(unexpected.getResponse().getContentAsString(), FrameworkError.INTERNAL_ERROR);
+            for (int i = 0; i < 2; i++) {
+                MvcResult unexpected = client.perform(get("/unexpected"))
+                        .andExpect(status().isInternalServerError()).andReturn();
+                assertFailure(unexpected.getResponse().getContentAsString(), FrameworkError.INTERNAL_ERROR);
+            }
         }
     }
 
@@ -99,7 +108,63 @@ class WebMvcExceptionHandlerTest {
             assertFailure(parameter.getResponse().getContentAsString(), RequestError.REQUEST_INVALID);
             MvcResult returned = client.perform(get("/invalid-return")).andExpect(status().isInternalServerError()).andReturn();
             assertFailure(returned.getResponse().getContentAsString(), FrameworkError.INTERNAL_ERROR);
+            for (String path : new String[]{"/unattributed", "/empty-result"}) {
+                MvcResult unknown = client.perform(get(path)).andExpect(status().isInternalServerError()).andReturn();
+                assertFailure(unknown.getResponse().getContentAsString(), FrameworkError.INTERNAL_ERROR);
+            }
         }
+    }
+
+    @Test
+    void shouldKeepInternalMethodViolationsOutOfRequestErrors() throws Exception {
+        for (boolean adapt : new boolean[]{false, true}) {
+            try (var validator = validator(); var context = new AnnotationConfigApplicationContext()) {
+                context.registerBean(MethodValidationPostProcessor.class, () -> {
+                    var processor = new MethodValidationPostProcessor();
+                    processor.setValidator(validator);
+                    processor.setAdaptConstraintViolations(adapt);
+                    return processor;
+                });
+                context.register(InternalService.class, InternalController.class);
+                context.refresh();
+                MockMvc client = MockMvcBuilders.standaloneSetup(context.getBean(InternalController.class))
+                        .setControllerAdvice(new WebMvcExceptionHandler()).setValidator(validator).build();
+                for (String path : new String[]{"/internal-input", "/internal-return"}) {
+                    MvcResult result = client.perform(get(path)).andExpect(status().isInternalServerError()).andReturn();
+                    assertFailure(result.getResponse().getContentAsString(), FrameworkError.INTERNAL_ERROR);
+                    if (adapt) {
+                        MethodValidationException failure = assertInstanceOf(MethodValidationException.class,
+                                result.getResolvedException());
+                        assertEquals(path.equals("/internal-return"), failure.isForReturnValue());
+                    } else {
+                        ConstraintViolationException failure = assertInstanceOf(ConstraintViolationException.class,
+                                result.getResolvedException());
+                        assertTrue(failure.getConstraintViolations().stream().anyMatch(violation ->
+                                violation.getPropertyPath().toString().startsWith(
+                                        path.equals("/internal-return") ? "value." : "accept.")));
+                    }
+                }
+            }
+        }
+    }
+
+    @Validated
+    static class InternalService {
+        public String accept(@Valid Payload payload) {
+            throw new AssertionError("Invalid payload reached service");
+        }
+
+        @NotNull
+        public String value() { return null; }
+    }
+
+    @RestController
+    record InternalController(InternalService service) {
+        @GetMapping("/internal-input")
+        public String input() { return service.accept(new Payload(" ")); }
+
+        @GetMapping("/internal-return")
+        public String output() { return service.value(); }
     }
 
     private static MockMvc client(LocalValidatorFactoryBean validator) {
@@ -136,6 +201,10 @@ class WebMvcExceptionHandlerTest {
         public String parameter(@RequestParam("count") @Min(1) int count) { return String.valueOf(count); }
         @GetMapping("/invalid-return") @NotNull
         public String invalidReturn() { return null; }
+        @GetMapping("/unattributed")
+        public String unattributed() { throw new ConstraintViolationException("internal detail", null); }
+        @GetMapping("/empty-result")
+        public String emptyResult() { throw new MethodValidationException(MethodValidationResult.emptyResult()); }
         @GetMapping("/business")
         public String business() { throw new TestBusinessException(); }
         @GetMapping("/technical")

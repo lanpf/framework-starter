@@ -1,19 +1,42 @@
 package com.cloud.framework.starter.message.rabbitmq.partitioned.support;
 
+import com.cloud.framework.kernel.validation.Require;
 import com.cloud.framework.message.support.MessageHeaders;
 import com.cloud.framework.message.support.PartitionKeyResolver;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessagePostProcessor;
+import org.springframework.amqp.core.MessageProperties;
 import org.springframework.util.StringUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 public final class PartitionedRabbitMessageSupport {
+
+    /** Only promote explicitly declared binary metadata. The caller's header map remains unchanged. */
+    public static void applyBinaryProperties(MessageProperties properties) {
+        Map<String, Object> headers = properties.getHeaders();
+        if (headers.containsKey(MessageHeaders.CONTENT_TYPE)) {
+            properties.setContentType(binaryProperty(headers, MessageHeaders.CONTENT_TYPE));
+        }
+        if (headers.containsKey(MessageHeaders.CONTENT_ENCODING)) {
+            properties.setContentEncoding(binaryProperty(headers, MessageHeaders.CONTENT_ENCODING));
+        }
+    }
+
+    private static String binaryProperty(Map<String, Object> headers, String name) {
+        // Both AMQP properties are short strings, limited to 255 encoded bytes.
+        Object value = Require.satisfies(headers.remove(name), item -> item instanceof String text
+                        && !text.isBlank() && text.getBytes(StandardCharsets.UTF_8).length <= 255,
+                "Invalid Rabbit binary property: " + name);
+        return (String) value;
+    }
+
     public static String exchange(String destination) {
         return PartitionedRabbitNames.PARTITIONED_EXCHANGE_PREFIX + destination;
     }
@@ -65,9 +88,10 @@ public final class PartitionedRabbitMessageSupport {
     public static MessagePostProcessor partitionHeaderPostProcessor(Map<String, Object> headers, Object partitionArg) {
         Map<String, Object> headersSnapshot = headers == null
                 ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
+        Object partitionKey = PartitionKeyResolver.resolve(partitionArg);
         return message -> {
             message.getMessageProperties().setHeaders(headersSnapshot);
-            setPartitionHeader(message, partitionArg);
+            message.getMessageProperties().setHeader(MessageHeaders.PARTITION_KEY, partitionKey);
             return message;
         };
     }

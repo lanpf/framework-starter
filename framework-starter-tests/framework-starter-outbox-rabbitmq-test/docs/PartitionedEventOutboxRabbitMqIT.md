@@ -18,6 +18,8 @@ mvn -Pintegration-tests verify -pl :framework-starter-outbox-rabbitmq-test -am \
 
 ## 场景配置
 
+下列发送配置用于 consumer-1。consumer-2 只监听，测试通过排除 `IntegrationEventOutboxAutoConfiguration` 模拟未接入 Outbox 的应用，并省略生产者可靠性配置。检查每个队列均注册两个消费者，消息消费完成后第二个上下文仍只有分区模板定义，未创建模板实例。
+
 ```text
 framework.outbox.integration-event.mode=direct
 framework.rabbitmq.producer.reliability-mode=publisher-confirm
@@ -26,7 +28,7 @@ framework.rabbitmq.partitioned.selector.algorithm=hash
 framework.rabbitmq.partitioned.destinations.partitioned-event-outbox-test=4
 ```
 
-测试为四个分区各构造 10 个事件，共 40 个事件。每个聚合单独调用一次 appendAll，批内按 sequence 顺序发布：
+测试为四个分区各构造 10 个事件，共 40 个事件。四个分区共用一次 `appendAll`，每个分区按 sequence 顺序发布：
 
 ```text
 p0-s0 ... p0-s9 | p1-s0 ... p1-s9 | p2-s0 ... p2-s9 | p3-s0 ... p3-s9
@@ -56,7 +58,7 @@ partitioned_queue.partitioned-event-outbox-test.3
 
 在 `shouldRouteToFourOrderedParallelPartitionsWithOneActiveConsumerPerQueue` 中设置两个断点：
 
-1. `awaitFourQueuesWithTwoConsumers(firstContext)` 之后、`outbox.appendAll(events(partition))` 之前。
+1. `awaitFourQueuesWithTwoConsumers(firstContext)` 之后、`outbox.appendAll(batch)` 之前。
 2. Awaitility 消费断言完成之后。
 
 Debug 运行测试，停在第一个断点后打开 RabbitMQ Management：

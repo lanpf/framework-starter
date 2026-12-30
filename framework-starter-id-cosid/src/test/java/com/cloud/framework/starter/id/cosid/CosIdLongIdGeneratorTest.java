@@ -5,12 +5,21 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.cloud.framework.id.LongIdGenerator;
+import com.cloud.framework.kernel.error.FrameworkException;
 import me.ahoo.cosid.jvm.AtomicLongGenerator;
 import me.ahoo.cosid.provider.DefaultIdGeneratorProvider;
 import me.ahoo.cosid.provider.IdGeneratorProvider;
 import org.junit.jupiter.api.Test;
 
 class CosIdLongIdGeneratorTest {
+    @Test
+    void shouldRejectMissingGeneratorNameBeforeConsultingCosId() {
+        LongIdGenerator generator = new CosIdLongIdGenerator(new DefaultIdGeneratorProvider());
+        for (String name : new String[] {null, "", "  "}) {
+            assertEquals("100001", assertThrows(FrameworkException.class, () -> generator.nextId(name)).getErrorCode());
+        }
+    }
+
     @Test
     void shouldPropagateGeneratorFailureWithoutSwitchingIdSpaces() {
         IdGeneratorProvider provider = new DefaultIdGeneratorProvider();

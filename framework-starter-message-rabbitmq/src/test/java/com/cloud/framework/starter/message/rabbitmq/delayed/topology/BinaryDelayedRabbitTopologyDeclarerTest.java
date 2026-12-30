@@ -52,10 +52,11 @@ class BinaryDelayedRabbitTopologyDeclarerTest {
                 .containsEntry("x-dead-letter-exchange", "delayed.delivery.x");
 
         ArgumentCaptor<Exchange> exchanges = ArgumentCaptor.forClass(Exchange.class);
-        verify(amqpAdmin, times(4)).declareExchange(exchanges.capture());
+        verify(amqpAdmin, times(5)).declareExchange(exchanges.capture());
         assertThat(exchanges.getAllValues()).extracting(Exchange::getName)
                 .containsExactly(
                         "delayed.delivery.x",
+                        "delayed.immediate.x",
                         "delayed.dlx",
                         "delayed.level.x.1",
                         "delayed.level.x.0"

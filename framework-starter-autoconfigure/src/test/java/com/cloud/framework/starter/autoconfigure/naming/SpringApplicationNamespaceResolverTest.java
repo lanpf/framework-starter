@@ -1,6 +1,7 @@
 package com.cloud.framework.starter.autoconfigure.naming;
 
 import com.cloud.framework.core.naming.NamespaceResolver;
+import com.cloud.framework.kernel.error.FrameworkException;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
@@ -9,8 +10,17 @@ import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class SpringApplicationNamespaceResolverTest {
+
+    @Test
+    void shouldRejectMissingCarrierBeforeApplicationFallback() {
+        SpringApplicationNamespaceResolver resolver = new SpringApplicationNamespaceResolver(
+                environmentWithApplicationName("order-service"));
+        FrameworkException failure = assertThrows(FrameworkException.class, () -> resolver.resolve(null));
+        assertEquals("100001", failure.getErrorCode());
+    }
 
     @Test
     void shouldPreferExplicitNamespace() {

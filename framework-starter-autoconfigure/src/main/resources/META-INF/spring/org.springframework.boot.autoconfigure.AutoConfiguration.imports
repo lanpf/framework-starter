@@ -1,3 +1,4 @@
+com.cloud.framework.starter.autoconfigure.clock.ClockAutoConfiguration
 com.cloud.framework.starter.autoconfigure.conversion.Jsr310ConversionAutoConfiguration
 com.cloud.framework.starter.autoconfigure.jackson.Jackson2ObjectMapperBuilderCustomizerAutoConfiguration
 com.cloud.framework.starter.autoconfigure.jackson.JacksonModuleAutoConfiguration

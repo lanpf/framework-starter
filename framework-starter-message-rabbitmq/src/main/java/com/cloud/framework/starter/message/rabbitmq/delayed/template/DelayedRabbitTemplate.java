@@ -13,5 +13,5 @@ public interface DelayedRabbitTemplate extends DelayedOperations {
 
     void send(@NotBlank String destination, @NotNull Message message, @NotNull Duration delay);
 
-    void sendBatch(@NotBlank String destination, @NotEmpty List<Message> messages, @NotNull Duration delay);
+    void sendBatch(@NotBlank String destination, @NotEmpty List<@NotNull Message> messages, @NotNull Duration delay);
 }

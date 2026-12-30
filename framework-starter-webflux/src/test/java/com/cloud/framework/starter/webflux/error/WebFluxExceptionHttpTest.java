@@ -11,6 +11,7 @@ import com.cloud.framework.kernel.error.FrameworkException;
 import com.cloud.framework.kernel.error.TechException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -26,6 +27,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.validation.beanvalidation.LocalValidatorFactoryBean;
+import org.springframework.validation.method.MethodValidationException;
+import org.springframework.validation.method.MethodValidationResult;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -50,9 +53,11 @@ class WebFluxExceptionHttpTest {
             byte[] technical = client.get().uri("/technical").exchange().expectStatus().isEqualTo(500)
                     .expectBody().returnResult().getResponseBody();
             assertFailure(technical, RequestError.REQUEST_INVALID);
-            byte[] unexpected = client.get().uri("/unexpected").exchange().expectStatus().is5xxServerError()
-                    .expectBody().returnResult().getResponseBody();
-            assertFailure(unexpected, FrameworkError.INTERNAL_ERROR);
+            for (int i = 0; i < 2; i++) {
+                byte[] unexpected = client.get().uri("/unexpected").exchange().expectStatus().isEqualTo(500)
+                        .expectBody().returnResult().getResponseBody();
+                assertFailure(unexpected, FrameworkError.INTERNAL_ERROR);
+            }
         }
     }
 
@@ -103,7 +108,7 @@ class WebFluxExceptionHttpTest {
             byte[] parameter = client.get().uri("/parameter?count=0").exchange().expectStatus().isBadRequest()
                     .expectBody().returnResult().getResponseBody();
             assertFailure(parameter, RequestError.REQUEST_INVALID);
-            assertThrows(jakarta.validation.ConstraintViolationException.class,
+            assertThrows(ConstraintViolationException.class,
                     () -> context.getBean(ReturnService.class).value());
             byte[] returned = client.get().uri("/invalid-return").exchange().expectStatus().is5xxServerError()
                     .expectBody().returnResult().getResponseBody();
@@ -111,8 +116,50 @@ class WebFluxExceptionHttpTest {
         }
     }
 
+    @Test
+    void shouldTreatInvalidInternalArgumentsAndControllerReturnsAsServerFailures() throws Exception {
+        try (var context = context()) {
+            WebTestClient client = WebTestClient.bindToApplicationContext(context).build();
+            var failure = assertThrows(ConstraintViolationException.class,
+                    () -> context.getBean(ReturnService.class).accept(new Payload(" ")));
+            assertTrue(failure.getConstraintViolations().stream().anyMatch(violation ->
+                    violation.getPropertyPath().toString().endsWith(".name")));
+            byte[] invalidInput = client.get().uri("/controller-input?count=0").exchange()
+                    .expectStatus().isBadRequest().expectBody().returnResult().getResponseBody();
+            assertFailure(invalidInput, RequestError.REQUEST_INVALID);
+            for (String path : new String[]{"/internal-input", "/controller-return", "/unattributed", "/empty-result"}) {
+                byte[] response = client.get().uri(path).exchange().expectStatus().isEqualTo(500)
+                        .expectBody().returnResult().getResponseBody();
+                assertFailure(response, FrameworkError.INTERNAL_ERROR);
+            }
+        }
+    }
+
+    @Test
+    void shouldDistinguishAdaptedControllerAndServiceViolations() throws Exception {
+        try (var context = context(true)) {
+            WebTestClient client = WebTestClient.bindToApplicationContext(context).build();
+            assertThrows(MethodValidationException.class,
+                    () -> context.getBean(ReturnService.class).accept(new Payload(" ")));
+            byte[] input = client.get().uri("/controller-input?count=0").exchange()
+                    .expectStatus().isBadRequest().expectBody().returnResult().getResponseBody();
+            assertFailure(input, RequestError.REQUEST_INVALID);
+            for (String path : new String[]{"/internal-input", "/invalid-return", "/controller-return"}) {
+                byte[] response = client.get().uri(path).exchange().expectStatus().isEqualTo(500)
+                        .expectBody().returnResult().getResponseBody();
+                assertFailure(response, FrameworkError.INTERNAL_ERROR);
+            }
+        }
+    }
+
     private static AnnotationConfigReactiveWebApplicationContext context() {
+        return context(false);
+    }
+
+    private static AnnotationConfigReactiveWebApplicationContext context(boolean adapt) {
         var context = new AnnotationConfigReactiveWebApplicationContext();
+        context.addBeanFactoryPostProcessor(factory -> factory.getBeanDefinition("methodValidationPostProcessor")
+                .getPropertyValues().add("adaptConstraintViolations", adapt));
         context.register(HttpConfiguration.class, WebFluxErrorAutoConfiguration.class);
         context.refresh();
         return context;
@@ -132,7 +179,7 @@ class WebFluxExceptionHttpTest {
 
     @Configuration
     @EnableWebFlux
-    @Import(Controller.class)
+    @Import({Controller.class, ValidatedController.class})
     static class HttpConfiguration implements WebFluxConfigurer {
         @Bean
         LocalValidatorFactoryBean requestValidator() {
@@ -166,8 +213,14 @@ class WebFluxExceptionHttpTest {
         public String body(@Valid @RequestBody Payload payload) { return payload.name(); }
         @GetMapping("/parameter")
         public String parameter(@RequestParam("count") @Min(1) int count) { return String.valueOf(count); }
+        @GetMapping("/internal-input")
+        public String internalInput() { return returns.accept(new Payload(" ")); }
         @GetMapping("/invalid-return")
         public String invalidReturn() { return returns.value(); }
+        @GetMapping("/unattributed")
+        public String unattributed() { throw new ConstraintViolationException("internal detail", null); }
+        @GetMapping("/empty-result")
+        public String emptyResult() { throw new MethodValidationException(MethodValidationResult.emptyResult()); }
         @GetMapping("/business")
         public String business() { throw new TestBusinessException(); }
         @GetMapping("/technical")
@@ -195,8 +248,24 @@ class WebFluxExceptionHttpTest {
         }
     }
 
+    @RestController
+    @org.springframework.validation.annotation.Validated
+    static class ValidatedController {
+        @GetMapping("/controller-return") @NotNull
+        public String controllerReturn() { return null; }
+
+        @GetMapping("/controller-input")
+        public String input(@RequestParam("count") @Min(1) int count) {
+            throw new AssertionError("Invalid request reached controller");
+        }
+    }
+
     @org.springframework.validation.annotation.Validated
     public static class ReturnService {
+        public String accept(@Valid Payload payload) {
+            throw new AssertionError("Invalid payload reached service");
+        }
+
         @NotNull
         public String value() { return null; }
     }

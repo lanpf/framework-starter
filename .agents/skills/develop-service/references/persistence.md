@@ -2,7 +2,7 @@
 
 ## Contents
 
-- [Boundary, concurrency, and transactions](#boundary,-concurrency,-and-transactions)
+- [Boundary, concurrency, and transactions](#boundary-concurrency-and-transactions)
 - [Queries](#queries)
 - [Unique constraint violations](#unique-constraint-violations)
 

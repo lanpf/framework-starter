@@ -39,6 +39,28 @@ class DelayedRabbitPropertiesValidationTest {
     }
 
     @Test
+    void shouldAcceptOnlyWholeMillisecondTicksAtOrAboveOneMillisecond() {
+        DelayedRabbitProperties properties = new DelayedRabbitProperties();
+        properties.setTickDuration(Duration.ofMillis(1));
+        assertEquals(0, this.validator.validate(properties).size());
+        properties.setTickDuration(Duration.ofNanos(1_500_000));
+        assertEquals(1, this.validator.validate(properties).size());
+        properties.setTickDuration(Duration.ofSeconds(1, 1));
+        assertEquals(1, this.validator.validate(properties).size());
+    }
+
+    @Test
+    void shouldAcceptLargestWholeTickBeforeLevelScalingOverflows() {
+        DelayedRabbitProperties properties = new DelayedRabbitProperties();
+        properties.setLevels(40);
+        long maximumMillis = Long.MAX_VALUE / (1L << 39);
+        properties.setTickDuration(Duration.ofMillis(maximumMillis));
+        assertEquals(0, this.validator.validate(properties).size());
+        properties.setTickDuration(Duration.ofMillis(maximumMillis + 1));
+        assertEquals(1, this.validator.validate(properties).size());
+    }
+
+    @Test
     void shouldRejectOverflowDuringTickConversionOrLevelScaling() {
         DelayedRabbitProperties properties = new DelayedRabbitProperties();
         properties.setLevels(40);

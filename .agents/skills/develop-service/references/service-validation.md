@@ -8,11 +8,14 @@
 
 ## Bean Validation
 
-- **JAVA-VALIDATION-CONTRACT-001** **[DEFAULT][TOPIC]** — Prefer declaring public API method-parameter and return-value constraints on the API interface or API data type.
+- **JAVA-VALIDATION-CONTRACT-001** **[DEFAULT][TOPIC]** — For declarative public APIs, prefer method constraints on the parent interface and property constraints on data types. Document inputs, returns, nullable values and failure behavior for ordinary abstractions.
 - **JAVA-VALIDATION-CONTRACT-002** **[REQUIRED][TOPIC]** — Declare parameter constraints and parameter cascade markers of inherited or implemented methods on the supertype contract; subtypes must not add, redeclare, or strengthen them. This prohibition does not apply to return-value constraints.
 - **JAVA-MVC-OBJECT-VALIDATION-001** **[REQUIRED][TOPIC]** — For Spring MVC request-object validation at argument binding, use parameter-level @Valid for the default group or @Validated(Groups.class) for selected groups; never stack them indiscriminately. This choice does not apply to ordinary Bean method validation.
 - **JAVA-MVC-METHOD-VALIDATION-001** **[REQUIRED][TOPIC]** — Use MVC built-in method validation for directly declared parameter or return-value constraints, with @Valid for nested object constraints. Controllers using this mechanism must not have class-level @Validated.
 - **JAVA-VALIDATION-SPRING-BEAN-001** **[REQUIRED][TOPIC]** — Enable method validation for regular Spring beans on the concrete class with `@Validated` and call through the Spring proxy. Declare contract constraints under the inheritance rules.
+- **SPRING-METHOD-VALIDATION-001** **[REQUIRED][TOPIC]** — Components relying on Spring method validation need a working provider, method validation processor and interceptable calls. Reuse infrastructure. Replacement implementations must honor the port contract. Bean or proxy presence alone proves no validation.
+- **SPRING-METHOD-VALIDATION-002** **[REQUIRED][TOPIC]** — Fail startup with a clear diagnostic when required method validation infrastructure is known to be missing for an enabled feature. Never silently bypass validation or mask misconfiguration with duplicate checks. Do not impose this dependency on inactive features.
+- **SPRING-METHOD-VALIDATION-003** **[REQUIRED][TOPIC]** — Preserve conditional wiring, lazy initialization and standalone consumption. Never eagerly instantiate optional components just to inspect them. Verify interception and groups at first resolution for lazy ports and at startup for required ports.
 - **JAVA-METHOD-VALIDATION-GROUP-001** **[REQUIRED][TOPIC]** — For method-validation groups, ordinary Beans declare @Validated(Groups.class) on the implementation class or method, with method groups overriding class groups; MVC built-in method validation declares groups on the handler method. Object parameters or returns needing cascading still use @Valid; parameter-level @Validated does not replace a cascade marker.
 
 ## Explicit checks
@@ -37,6 +40,7 @@
 ## Exceptions and logging
 
 - **JAVA-BEAN-VALIDATION-EXCEPTION-001** **[REQUIRED][TOPIC]** — At the unified boundary classify validation failures by source: external input violating public constraints yields the promised input-validation error; return-contract violations, invalid constraint declarations, and validator configuration failures are server defects, not caller input errors or expected business rejections. A unified error contract does not require catching and rethrowing framework exceptions before rendering the response.
+- **JAVA-BEAN-VALIDATION-EXCEPTION-002** **[REQUIRED][TOPIC]** — Distinguish invalid requests from internal port violations by invocation boundary. Never infer client fault from `ConstraintViolationException` or `ILLEGAL_ARGUMENT` alone. Retain diagnostic paths without exposing invalid values or underlying exceptions in responses.
 - **JAVA-BUSINESS-EXCEPTION-BASE-001** **[REQUIRED][TOPIC]** — Custom business exceptions such as `DomainException` and `ApplicationException` extend `BizException` with a `BizError` and optional cause. Both `getMessage()` and `getErrorMessage()` return the business error message.
 - **JAVA-TECHNICAL-EXCEPTION-BASE-001** **[REQUIRED][TOPIC]** — Custom technical exceptions extend `TechException` with a `TechError`. `FrameworkException` is a technical exception. Only `TechException` and `BizException` directly extend sealed `BaseException`. Preserve established JDK and third-party contracts without blanket wrapping.
 - **JAVA-EXCEPTION-BOUNDARY-001** **[REQUIRED][TOPIC]** — Distinguish `BizException` from `TechException` at the handling boundary. Recognizing `FrameworkException` alone does not make other `BaseException` instances business rejections.

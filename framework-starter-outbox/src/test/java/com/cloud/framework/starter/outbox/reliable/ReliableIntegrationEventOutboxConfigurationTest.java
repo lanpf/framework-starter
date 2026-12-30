@@ -22,8 +22,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 class ReliableIntegrationEventOutboxConfigurationTest {
 
-    private final ReliableIntegrationEventOutboxAutoConfiguration configuration =
-            new ReliableIntegrationEventOutboxAutoConfiguration();
+    private final ReliableIntegrationEventOutboxConfiguration configuration =
+            new ReliableIntegrationEventOutboxConfiguration();
 
     @Test
     void shouldBindRetryableStyleProperties() {

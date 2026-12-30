@@ -4,6 +4,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import lombok.Getter;
 import lombok.Setter;
+import org.hibernate.validator.constraints.time.DurationMax;
 import org.hibernate.validator.constraints.time.DurationMin;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
@@ -38,13 +39,8 @@ public class RabbitMessageProperties {
 
         @NotNull
         @DurationMin(millis = 1, message = "must be at least one millisecond")
+        @DurationMax(millis = Long.MAX_VALUE, nanos = 999_999, message = "must fit in milliseconds")
         private Duration confirmTimeout = Duration.ofSeconds(5);
-
-        /** @deprecated Validate confirmTimeout through Bean Validation. */
-        @Deprecated
-        public boolean isConfirmTimeoutValid() {
-            return this.confirmTimeout != null && this.confirmTimeout.compareTo(Duration.ofMillis(1)) >= 0;
-        }
     }
 
     @Getter

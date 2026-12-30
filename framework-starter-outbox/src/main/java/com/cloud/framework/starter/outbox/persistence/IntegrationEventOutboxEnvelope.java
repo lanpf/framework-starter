@@ -5,7 +5,6 @@ import java.time.Instant;
 public record IntegrationEventOutboxEnvelope(
         String eventId,
         String eventType,
-        String eventClassName,
         String batchId,
         Integer batchSequence,
         String aggregateType,
@@ -14,6 +13,7 @@ public record IntegrationEventOutboxEnvelope(
         String payload,
         OutboxStatus status,
         Integer retryCount,
+        String claimToken,
         Instant publishedAt,
         Instant failedAt,
         String lastError,

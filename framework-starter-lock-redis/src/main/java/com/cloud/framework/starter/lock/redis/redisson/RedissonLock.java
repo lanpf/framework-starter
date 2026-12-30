@@ -1,5 +1,6 @@
 package com.cloud.framework.starter.lock.redis.redisson;
 
+import com.cloud.framework.kernel.error.FrameworkException;
 import org.redisson.api.RLock;
 
 import java.time.Duration;
@@ -15,7 +16,12 @@ public class RedissonLock implements Lock {
 
     public RedissonLock(RLock delegate, Duration leaseTime, boolean autoRenewal) {
         this.delegate = delegate;
-        this.leaseTimeNanos = leaseTime.toNanos();
+        try {
+            this.leaseTimeNanos = leaseTime.toNanos();
+        } catch (ArithmeticException overflow) {
+            throw FrameworkException.configurationInvalid(
+                    "framework.lock.redis.lease-time must fit in nanoseconds.", overflow);
+        }
         this.autoRenewal = autoRenewal;
     }
 

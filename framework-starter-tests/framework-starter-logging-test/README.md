@@ -6,4 +6,4 @@
 mvn -Pintegration-tests -pl :framework-starter-logging-test -am verify
 ```
 
-预期 3 项通过，无失败、错误或跳过。报告位于本模块的 `target/failsafe-reports/`。场景和手工检查见 [StarterLoggingIT](docs/StarterLoggingIT.md)。
+预期 12 项通过，无失败、错误或跳过。报告位于本模块的 `target/failsafe-reports/`。默认不等待真实采样窗口。跨窗口验收、场景和手工检查见 [StarterLoggingIT](docs/StarterLoggingIT.md) 和 [OutboxLoggingIT](docs/OutboxLoggingIT.md)。

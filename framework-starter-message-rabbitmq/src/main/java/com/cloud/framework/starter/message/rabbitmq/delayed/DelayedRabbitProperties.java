@@ -80,10 +80,9 @@ public class DelayedRabbitProperties implements DelayedRabbitTopologyRegistry {
         return this.deadLetter.isEnabled();
     }
 
-    /** @deprecated Validate tickDuration through Bean Validation. */
-    @Deprecated
-    public boolean isTickDurationValid() {
-        return this.tickDuration == null || this.tickDuration.compareTo(Duration.ofMillis(1)) >= 0;
+    @AssertTrue(message = "tick-duration must be a whole number of milliseconds")
+    public boolean isTickDurationWholeMillis() {
+        return this.tickDuration == null || this.tickDuration.getNano() % 1_000_000 == 0;
     }
 
     @AssertTrue(message = "at-least-once delayed delivery requires quorum queues")

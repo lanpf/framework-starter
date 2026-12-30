@@ -41,6 +41,10 @@ public final class DelayedRabbitMessageSupport {
         return "*.".repeat(processedLevels) + branch + ".#";
     }
 
+    public static String immediateDeliveryExchange() {
+        return DelayedRabbitNames.IMMEDIATE_DELIVERY_EXCHANGE;
+    }
+
     public static String deliveryExchange() {
         return DelayedRabbitNames.DELAYED_DELIVERY_EXCHANGE;
     }

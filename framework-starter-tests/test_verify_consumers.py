@@ -6,10 +6,18 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from check_dependencies import REPORT, check
-from verify_consumers import create_project, verify
+from verify_consumers import check_outbox_classpath, create_project, verify
 
 
 class ConsumerChecksTest(unittest.TestCase):
+    def test_outbox_rejects_broker_and_mapping_dependencies(self):
+        required = [Path("framework-starter-outbox-1.jar"), Path("framework-message-1.jar")]
+        check_outbox_classpath(required)
+        for artifact in ("framework-starter-message-rabbitmq", "spring-amqp", "spring-rabbit",
+                         "amqp-client", "mapstruct", "framework-core"):
+            with self.subTest(artifact=artifact), self.assertRaisesRegex(ValueError, artifact):
+                check_outbox_classpath([*required, Path(f"{artifact}-1.jar")])
+
     def test_consumer_imports_both_boms_at_the_build_version(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

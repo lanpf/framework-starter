@@ -26,8 +26,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import lombok.AllArgsConstructor;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,12 +33,12 @@ import org.springframework.amqp.core.QueueInformation;
 import org.springframework.amqp.rabbit.annotation.EnableRabbit;
 import org.springframework.amqp.rabbit.core.RabbitAdmin;
 import org.springframework.amqp.support.AmqpHeaders;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.messaging.handler.annotation.Header;
@@ -94,9 +92,11 @@ class ConsistentHashPluginEventOutboxRabbitMqIT {
         awaitFourQueuesWithTwoConsumers(firstContext);
 
         IntegrationEventOutbox outbox = firstContext.getBean(IntegrationEventOutbox.class);
+        List<TestIntegrationEvent> batch = new ArrayList<>(EVENT_COUNT);
         for (int keyIndex = 0; keyIndex < PARTITION_KEY_COUNT; keyIndex++) {
-            outbox.appendAll(events(keyIndex));
+            batch.addAll(events(keyIndex));
         }
+        outbox.appendAll(batch);
 
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
                 assertThat(CONSUMPTION_PROBE.invocationCount()).isEqualTo(EVENT_COUNT)
@@ -203,6 +203,7 @@ class ConsistentHashPluginEventOutboxRabbitMqIT {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
+    @EnableConfigurationProperties(TestConsumerProperties.class)
     @EnableRabbit
     static class TestApplication {
 
@@ -212,21 +213,20 @@ class ConsistentHashPluginEventOutboxRabbitMqIT {
 
         @Bean
         TestIntegrationEventListener testIntegrationEventListener(
-                @Value("${test.consumer-id}") String consumerId
+                TestConsumerProperties properties
         ) {
-            return new TestIntegrationEventListener(consumerId);
+            return new TestIntegrationEventListener(properties.consumerId());
         }
     }
 
-    @Getter
-    @NoArgsConstructor
-    @AllArgsConstructor
-    public static class TestIntegrationEvent implements IntegrationEvent {
-        private String eventId;
-        private Instant occurredAt;
-        private String aggregateType;
-        private String aggregateId;
-        private Integer sequence;
+    public record TestIntegrationEvent(
+            String eventId, Instant occurredAt, String aggregateType, String aggregateId,
+            Integer payload
+    ) implements IntegrationEvent<Integer> {
+        @Override
+        public String eventType() {
+            return "order.created";
+        }
     }
 
     @AllArgsConstructor
@@ -258,10 +258,10 @@ class ConsistentHashPluginEventOutboxRabbitMqIT {
         void record(String consumerId, String queue, TestIntegrationEvent event) {
             this.invocationCount.incrementAndGet();
             this.sequences.computeIfAbsent(
-                    event.getAggregateId(),
+                    event.aggregateId(),
                     key -> Collections.synchronizedList(new ArrayList<>())
-            ).add(event.getSequence());
-            this.queues.computeIfAbsent(event.getAggregateId(), key -> ConcurrentHashMap.newKeySet()).add(queue);
+            ).add(event.payload());
+            this.queues.computeIfAbsent(event.aggregateId(), key -> ConcurrentHashMap.newKeySet()).add(queue);
             this.consumerIds.computeIfAbsent(queue, key -> ConcurrentHashMap.newKeySet()).add(consumerId);
         }
 

@@ -6,6 +6,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import lombok.Getter;
 import lombok.Setter;
+import org.hibernate.validator.constraints.time.DurationMax;
 import org.hibernate.validator.constraints.time.DurationMin;
 import org.springframework.boot.autoconfigure.task.TaskExecutionProperties;
 import org.springframework.validation.annotation.Validated;
@@ -24,6 +25,7 @@ public class RedisLockProperties implements Namespaced {
 
     @NotNull
     @DurationMin(seconds = 1)
+    @DurationMax(nanos = Long.MAX_VALUE, message = "must fit in nanoseconds")
     private Duration leaseTime = Duration.ofSeconds(30);
 
     private boolean autoRenewal = true;

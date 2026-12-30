@@ -1,57 +1,67 @@
 package com.cloud.framework.starter.outbox.reliable;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
-
-import com.cloud.framework.starter.outbox.persistence.OutboxBacklog;
-import com.cloud.framework.starter.outbox.persistence.OutboxClaimRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.Optional;
+import java.time.ZoneOffset;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
 class OutboxMetricsConfigurationTest {
+    private final DefaultListableBeanFactory beans = new DefaultListableBeanFactory();
+    private final OutboxMonitor.Sink sink = new OutboxMetricsConfiguration()
+            .outboxMetrics(beans.getBeanProvider(MeterRegistry.class));
+
     @Test
-    void shouldExpireStaleSamplesInvalidateFailuresAndResumeWithoutResettingHeartbeat() {
-        DefaultListableBeanFactory beans = new DefaultListableBeanFactory();
+    void shouldKeepLatestHeartbeatAndTimeBothOverlappingScans() throws Exception {
         SimpleMeterRegistry meters = new SimpleMeterRegistry();
         beans.registerSingleton("meters", meters);
-        OutboxMonitor monitor = new OutboxMonitor(new OutboxMetricsConfiguration()
-                .outboxMetrics(beans.getBeanProvider(MeterRegistry.class), 10000));
-        Clock clock = mock(Clock.class);
-        Instant start = Instant.ofEpochSecond(100);
-        when(clock.instant()).thenReturn(start);
-        OutboxClaimRepository repository = mock(OutboxClaimRepository.class);
-        OutboxBacklog backlog = new OutboxBacklog(2, 1, 3, start.minusSeconds(7));
-        when(repository.backlog()).thenReturn(Optional.of(backlog))
-                .thenThrow(new IllegalStateException("query failed"))
-                .thenReturn(Optional.of(backlog)).thenReturn(Optional.empty());
-        monitor.scan(repository, clock, 1, new OutboxMonitor.Scan(1));
-        assertThat(meters.get("framework.outbox.pending").gauge().value()).isEqualTo(2);
-        when(clock.instant()).thenReturn(start.plusSeconds(3));
-        assertThat(meters.get("framework.outbox.oldest.pending.seconds").gauge().value()).isEqualTo(10);
-        monitor.scan(repository, clock, 1, new OutboxMonitor.Scan(1));
-        assertThat(meters.get("framework.outbox.scan.last.seconds").gauge().value()).isEqualTo(103);
-        assertThat(meters.get("framework.outbox.sample.last.success.seconds").gauge().value()).isEqualTo(100);
-        assertThat(meters.get("framework.outbox.sample.failures").counter().count()).isOne();
-        assertInvalid(meters);
-        monitor.scan(repository, clock, 1, new OutboxMonitor.Scan(1));
-        assertThat(meters.get("framework.outbox.sample.valid").gauge().value()).isOne();
-        when(clock.instant()).thenReturn(start.plusSeconds(13));
-        assertInvalid(meters);
-        monitor.scan(repository, clock, 1, new OutboxMonitor.Scan(1));
-        assertInvalid(meters);
-        assertThat(meters.get("framework.outbox.scan").timer().count()).isEqualTo(4);
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Clock slow = mock(Clock.class);
+        when(slow.instant()).thenAnswer(invocation -> {
+            started.countDown();
+            assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+            return Instant.ofEpochSecond(10);
+        });
+        var worker = Executors.newSingleThreadExecutor();
+        try {
+            var earlier = worker.submit(() -> sink.scan(slow, 10));
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            sink.scan(Clock.fixed(Instant.ofEpochSecond(20), ZoneOffset.UTC), 20);
+            release.countDown();
+            earlier.get(5, TimeUnit.SECONDS);
+            assertThat(meters.get("framework.outbox.scan").timer().count()).isEqualTo(2);
+            assertThat(meters.get("framework.outbox.scan").timer().totalTime(TimeUnit.NANOSECONDS)).isEqualTo(30);
+            assertThat(meters.get("framework.outbox.scan.last.seconds").gauge().value()).isEqualTo(20);
+        } finally {
+            release.countDown();
+            worker.shutdownNow();
+            meters.close();
+        }
     }
 
-    private void assertInvalid(SimpleMeterRegistry meters) {
-        assertThat(meters.get("framework.outbox.sample.valid").gauge().value()).isZero();
-        for (String key : new String[]{"pending", "publishing", "failed", "oldest.pending.seconds"}) {
-            assertThat(meters.get("framework.outbox." + key).gauge().value()).isNaN();
+    @Test
+    void shouldIsolateClockFailureAndResumeMetrics() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        try {
+            beans.registerSingleton("meters", meters);
+            OutboxMonitor monitor = new OutboxMonitor(sink);
+            Clock broken = mock(Clock.class);
+            when(broken.instant()).thenThrow(new IllegalStateException());
+            monitor.scan(broken, 1, new OutboxMonitor.Scan(1));
+            monitor.scan(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC), 1, new OutboxMonitor.Scan(1));
+            assertThat(meters.get("framework.outbox.scan.last.seconds").gauge().value()).isZero();
+        } finally {
+            meters.close();
         }
     }
 }

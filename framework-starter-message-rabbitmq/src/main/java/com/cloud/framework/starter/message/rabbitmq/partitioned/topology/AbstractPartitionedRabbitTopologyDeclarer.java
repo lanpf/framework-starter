@@ -2,6 +2,7 @@ package com.cloud.framework.starter.message.rabbitmq.partitioned.topology;
 
 import com.cloud.framework.starter.message.rabbitmq.partitioned.PartitionedRabbitTopologyRegistry;
 import com.cloud.framework.starter.message.rabbitmq.partitioned.support.PartitionedRabbitMessageSupport;
+import com.cloud.framework.starter.message.rabbitmq.topology.RabbitTopologyRegistry;
 import lombok.RequiredArgsConstructor;
 import org.springframework.amqp.core.AmqpAdmin;
 import org.springframework.amqp.core.Binding;
@@ -10,9 +11,7 @@ import org.springframework.amqp.core.DirectExchange;
 import org.springframework.amqp.core.Exchange;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.QueueBuilder;
-import org.springframework.validation.annotation.Validated;
 
-@Validated
 @RequiredArgsConstructor
 public abstract class AbstractPartitionedRabbitTopologyDeclarer<E extends Exchange> implements PartitionedRabbitTopologyDeclarer {
 
@@ -22,6 +21,7 @@ public abstract class AbstractPartitionedRabbitTopologyDeclarer<E extends Exchan
 
     @Override
     public void declare(String destination) {
+        RabbitTopologyRegistry.requireDestination(destination);
         E exchange = exchange(destination);
         this.amqpAdmin.declareExchange(exchange);
         DirectExchange deadLetterExchange = declareDeadLetterExchange(destination);

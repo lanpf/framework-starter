@@ -2,7 +2,8 @@ package com.cloud.framework.starter.message.rabbitmq;
 
 import com.cloud.framework.starter.message.rabbitmq.delayed.DelayedRabbitAutoConfiguration;
 import com.cloud.framework.starter.message.rabbitmq.delayed.DelayedRabbitProperties;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.cloud.framework.starter.message.rabbitmq.reliability.RabbitPublisherConfirm;
+import com.cloud.framework.starter.message.rabbitmq.reliability.RabbitReliabilityAutoConfiguration;
 import java.time.Duration;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -10,10 +11,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
+import org.springframework.amqp.rabbit.annotation.RabbitListenerConfigurer;
+import org.springframework.amqp.rabbit.listener.RabbitListenerEndpointRegistrar;
 import org.springframework.amqp.support.converter.MessageConverter;
-import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.core.convert.support.DefaultConversionService;
+import org.springframework.messaging.converter.SimpleMessageConverter;
+import org.springframework.messaging.support.GenericMessage;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.context.properties.bind.validation.BindValidationException;
+import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -24,11 +30,55 @@ class RabbitMessageAutoConfigurationTest {
             .withConfiguration(AutoConfigurations.of(RabbitMessageAutoConfiguration.class));
 
     @Test
-    void shouldStartWithoutDefaultSpringMessageConverter() {
-        this.contextRunner.run(context -> {
-            assertThat(context).hasNotFailed();
-            assertThat(context).hasBean("customRabbitListenerConfigurer");
+    void shouldPublishWithoutMicrometerCore() {
+        this.contextRunner.withClassLoader(new FilteredClassLoader("io.micrometer.core"))
+                .withConfiguration(AutoConfigurations.of(RabbitReliabilityAutoConfiguration.class))
+                .run(context -> {
+                    assertThat(context).hasNotFailed().doesNotHaveBean("rabbitMonitor");
+                    StringBuilder sent = new StringBuilder();
+                    context.getBean(RabbitPublisherConfirm.class).send(() -> sent.append("sent"), data -> {});
+                    assertThat(sent.toString()).isEqualTo("sent");
+                });
+    }
+
+    @Test
+    void shouldConvertPayloadWithoutDefaultSpringMessageConverter() {
+        contextRunner.run(context -> {
+            assertThat(context).hasNotFailed().doesNotHaveBean("defaultMessageConverter");
+            assertThat(invoke(context.getBean(RabbitListenerConfigurer.class))).isEqualTo(42);
         });
+    }
+
+    @Test
+    void shouldUseTheUniqueConversionServiceForFallbackConversion() {
+        contextRunner.withBean(DefaultConversionService.class, () -> {
+            var service = new DefaultConversionService();
+            service.addConverter(String.class, Integer.class, value -> Integer.parseInt(value) + 1);
+            return service;
+        }).run(context -> assertThat(invoke(context.getBean(RabbitListenerConfigurer.class))).isEqualTo(43));
+    }
+
+    @Test
+    void shouldPreferNamedSpringMessageConverter() {
+        contextRunner.withBean("defaultMessageConverter", SimpleMessageConverter.class,
+                () -> new SimpleMessageConverter() {
+                    @Override
+                    public Object fromMessage(org.springframework.messaging.Message<?> message, Class<?> targetClass) {
+                        return 81;
+                    }
+                }).run(context -> assertThat(invoke(context.getBean(RabbitListenerConfigurer.class))).isEqualTo(81));
+    }
+
+    private Object invoke(RabbitListenerConfigurer configurer) throws Exception {
+        var registrar = new RabbitListenerEndpointRegistrar();
+        configurer.configureRabbitListeners(registrar);
+        return registrar.getMessageHandlerMethodFactory()
+                .createInvocableHandlerMethod(this, getClass().getMethod("receive", Integer.class))
+                .invoke(new GenericMessage<>("42"));
+    }
+
+    public Integer receive(Integer value) {
+        return value;
     }
 
     @ParameterizedTest
@@ -44,6 +94,20 @@ class RabbitMessageAutoConfigurationTest {
                                 .hasStackTraceContaining("must be at least one millisecond");
                     });
         }
+    }
+
+    @Test
+    void shouldCheckConfirmTimeoutAtTheMillisecondConversionBoundary() {
+        String property = "framework.rabbitmq.producer.confirm-timeout=";
+        Duration limit = Duration.ofMillis(Long.MAX_VALUE).plusNanos(999_999);
+        contextRunner.withPropertyValues(property + limit).run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBean(RabbitMessageProperties.class).getProducer().getConfirmTimeout()).isEqualTo(limit);
+        });
+        contextRunner.withPropertyValues(property + limit.plusNanos(1)).run(context ->
+                assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(BindValidationException.class)
+                        .hasStackTraceContaining("producer.confirmTimeout")
+                        .hasStackTraceContaining("must fit in milliseconds"));
     }
 
     @Test
@@ -63,13 +127,10 @@ class RabbitMessageAutoConfigurationTest {
 
     @Test
     void shouldSetJsonContentTypeWhenConvertingPayload() {
-        MessageConverter converter = new RabbitMessageAutoConfiguration().rabbitMessageConverter(
-                new StaticListableBeanFactory().getBeanProvider(ObjectMapper.class)
-        );
-
-        Message message = converter.toMessage(Map.of("eventId", "event-1"), new MessageProperties());
-
-        assertThat(message.getMessageProperties().getContentType())
-                .isEqualTo(MessageProperties.CONTENT_TYPE_JSON);
+        contextRunner.run(context -> {
+            MessageConverter converter = context.getBean(MessageConverter.class);
+            Message message = converter.toMessage(Map.of("eventId", "event-1"), new MessageProperties());
+            assertThat(message.getMessageProperties().getContentType()).isEqualTo(MessageProperties.CONTENT_TYPE_JSON);
+        });
     }
 }

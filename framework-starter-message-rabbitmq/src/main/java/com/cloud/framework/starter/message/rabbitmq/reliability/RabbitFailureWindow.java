@@ -1,25 +1,20 @@
 package com.cloud.framework.starter.message.rabbitmq.reliability;
 
-import java.util.concurrent.TimeUnit;
+import com.cloud.framework.ratelimiter.counter.IntervalCounter;
+import java.time.Duration;
+import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 final class RabbitFailureWindow {
-    private long start = System.nanoTime();
-    private long count;
-    private boolean first = true;
+    private final IntervalCounter failures = new IntervalCounter(Duration.ofMinutes(1));
 
-    synchronized void report(String outcome, int replyCode) {
-        count++;
-        long now = System.nanoTime();
-        long elapsed = now - start;
-        if (!first && elapsed < TimeUnit.MINUTES.toNanos(1)) {
-            return;
+    void report(String outcome, int replyCode) {
+        Optional<IntervalCounter.Summary> result = failures.record();
+        if (result.isPresent()) {
+            IntervalCounter.Summary summary = result.orElseThrow();
+            log.warn("Rabbit publisher failure. outcome={} replyCode={} count={} windowMs={}",
+                    outcome, replyCode, summary.count(), summary.elapsed().toMillis());
         }
-        log.warn("Rabbit publisher failure. outcome={} replyCode={} count={} windowMs={}",
-                outcome, replyCode, count, TimeUnit.NANOSECONDS.toMillis(elapsed));
-        first = false;
-        count = 0;
-        start = now;
     }
 }

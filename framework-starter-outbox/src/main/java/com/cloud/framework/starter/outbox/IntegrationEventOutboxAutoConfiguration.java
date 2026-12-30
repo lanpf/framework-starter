@@ -1,33 +1,45 @@
 package com.cloud.framework.starter.outbox;
 
-import com.cloud.framework.message.PartitionedOperations;
+import com.cloud.framework.message.integration.IntegrationEventOutbox;
 import com.cloud.framework.message.integration.IntegrationEventPublisher;
-import com.cloud.framework.starter.outbox.direct.DirectIntegrationEventOutboxAutoConfiguration;
-import com.cloud.framework.starter.outbox.publisher.NoopIntegrationEventPublisher;
-import com.cloud.framework.starter.outbox.publisher.PartitionedIntegrationEventPublisher;
-import com.cloud.framework.starter.outbox.reliable.ReliableIntegrationEventOutboxAutoConfiguration;
+import com.cloud.framework.starter.outbox.direct.DirectIntegrationEventOutboxConfiguration;
+import com.cloud.framework.starter.outbox.reliable.ReliableIntegrationEventOutboxConfiguration;
+import jakarta.validation.Validator;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.validation.beanvalidation.MethodValidationPostProcessor;
 
 @AutoConfiguration
 @EnableConfigurationProperties(IntegrationEventOutboxProperties.class)
 @Import({
-        DirectIntegrationEventOutboxAutoConfiguration.class,
-        ReliableIntegrationEventOutboxAutoConfiguration.class
+        DirectIntegrationEventOutboxConfiguration.class,
+        ReliableIntegrationEventOutboxConfiguration.class
 })
 public class IntegrationEventOutboxAutoConfiguration {
 
     @Bean
-    @ConditionalOnMissingBean
-    public IntegrationEventPublisher integrationEventPublisher(ObjectProvider<PartitionedOperations> partitionedOperations) {
-        PartitionedOperations operations = partitionedOperations.getIfAvailable();
-        if (operations == null) {
-            return new NoopIntegrationEventPublisher();
-        }
-        return new PartitionedIntegrationEventPublisher(operations);
+    OutboxMethodValidation outboxMethodValidation(ObjectProvider<Validator> validators,
+                                                  ObjectProvider<MethodValidationPostProcessor> processors) {
+        return new OutboxMethodValidation(validators, processors);
+    }
+
+    @Bean
+    @Lazy(false)
+    SmartInitializingSingleton outboxMethodValidationGuard(
+            IntegrationEventOutboxProperties properties,
+            OutboxMethodValidation validation,
+            ObjectProvider<IntegrationEventOutbox> outboxes,
+            ObjectProvider<IntegrationEventPublisher> publishers) {
+        return () -> {
+            validation.check(IntegrationEventOutbox.class, outboxes.getObject());
+            if (IntegrationEventOutboxProperties.DIRECT.equalsIgnoreCase(properties.getMode())) {
+                validation.check(IntegrationEventPublisher.class, publishers.getObject());
+            }
+        };
     }
 }

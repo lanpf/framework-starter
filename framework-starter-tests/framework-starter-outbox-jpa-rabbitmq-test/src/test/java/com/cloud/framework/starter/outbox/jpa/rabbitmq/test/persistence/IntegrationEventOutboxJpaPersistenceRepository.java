@@ -1,9 +1,8 @@
 package com.cloud.framework.starter.outbox.jpa.rabbitmq.test.persistence;
 
 import com.cloud.framework.starter.outbox.persistence.IntegrationEventOutboxEnvelope;
-import com.cloud.framework.starter.outbox.persistence.OutboxBacklog;
 import com.cloud.framework.starter.outbox.persistence.OutboxClaim;
-import com.cloud.framework.starter.outbox.persistence.OutboxClaimRepository;
+import com.cloud.framework.starter.outbox.persistence.IntegrationEventOutboxRepository;
 import com.cloud.framework.starter.outbox.persistence.OutboxFailure;
 import com.cloud.framework.starter.outbox.persistence.OutboxStatus;
 import jakarta.persistence.EntityManager;
@@ -16,7 +15,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @RequiredArgsConstructor
-public class IntegrationEventOutboxJpaPersistenceRepository implements OutboxClaimRepository {
+public class IntegrationEventOutboxJpaPersistenceRepository implements IntegrationEventOutboxRepository {
     private final IntegrationEventOutboxJpaRepository repository;
     private final IntegrationEventOutboxJpaPersistenceMapper mapper;
 
@@ -26,14 +25,6 @@ public class IntegrationEventOutboxJpaPersistenceRepository implements OutboxCla
     @Transactional(propagation = Propagation.MANDATORY)
     public void saveAll(List<IntegrationEventOutboxEnvelope> events) {
         events.stream().map(mapper::toDataObject).forEach(entityManager::persist);
-    }
-
-    @Override
-    @Transactional(readOnly = true)
-    public Optional<OutboxBacklog> backlog() {
-        return Optional.of(new OutboxBacklog(repository.countBatches(OutboxStatus.PENDING),
-                repository.countBatches(OutboxStatus.PUBLISHING), repository.countBatches(OutboxStatus.FAILED),
-                repository.oldest(OutboxStatus.PENDING)));
     }
 
     @Override
@@ -49,16 +40,8 @@ public class IntegrationEventOutboxJpaPersistenceRepository implements OutboxCla
     }
 
     @Override
-    public List<String> findBatchIdsByStatusAndRetryCountLessThan(
-            OutboxStatus status,
-            Integer retryCount,
-            Integer limit
-    ) {
-        return this.repository.findBatchIdsByStatusAndRetryCountLessThan(
-                status,
-                retryCount,
-                PageRequest.of(0, limit)
-        );
+    public List<String> findPendingBatchIds(int limit) {
+        return repository.findPendingBatchIds(Integer.MAX_VALUE, OutboxStatus.PENDING, PageRequest.of(0, limit));
     }
 
     @Override

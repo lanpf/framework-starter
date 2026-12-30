@@ -26,6 +26,18 @@ class RedisLockPropertiesValidationTest {
     }
 
     @Test
+    void shouldRejectOverflowOnTheLeaseTimeProperty() {
+        RedisLockProperties properties = new RedisLockProperties();
+        Duration limit = Duration.ofNanos(Long.MAX_VALUE);
+        properties.setLeaseTime(limit);
+        assertTrue(validator.validate(properties).isEmpty());
+        properties.setLeaseTime(limit.plusNanos(1));
+        var violations = validator.validate(properties);
+        assertEquals(1, violations.size());
+        assertEquals("leaseTime", violations.iterator().next().getPropertyPath().toString());
+    }
+
+    @Test
     void shouldRequirePositiveLeaseTime() {
         RedisLockProperties properties = new RedisLockProperties();
         properties.setNamespace("order-service");

@@ -2,6 +2,7 @@ package com.cloud.framework.starter.autoconfigure.naming;
 
 import com.cloud.framework.core.naming.Namespaced;
 import com.cloud.framework.core.naming.NamespaceResolver;
+import com.cloud.framework.kernel.validation.Require;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.env.Environment;
 import org.springframework.util.StringUtils;
@@ -16,8 +17,9 @@ public class SpringApplicationNamespaceResolver implements NamespaceResolver {
 
     @Override
     public String resolve(Namespaced namespaced) {
-        if (StringUtils.hasText(namespaced.getNamespace())) {
-            return namespaced.getNamespace();
+        String namespace = Require.notNull(namespaced, "namespaced must not be null").getNamespace();
+        if (StringUtils.hasText(namespace)) {
+            return namespace;
         }
         String applicationName = environment.getProperty(APPLICATION_NAME_PROPERTY);
         return StringUtils.hasText(applicationName) ? applicationName : DEFAULT_NAMESPACE;

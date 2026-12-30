@@ -30,6 +30,8 @@ import org.testcontainers.utility.MountableFile;
 class BinaryDelayedRabbitMqIT {
 
     private static final String DESTINATION = "delayed-orders-test";
+    private static final String ORDERS = "orders";
+    private static final String PREFIXED_ORDERS = "1.1.1.orders";
     private static final String TIMESTAMP_IN_MILLIS = "timestamp_in_ms";
     private static final Duration DELAY = Duration.ofMillis(700);
     private static final Duration DELIVERY_LAG_TOLERANCE = Duration.ofSeconds(2);
@@ -103,6 +105,28 @@ class BinaryDelayedRabbitMqIT {
         );
     }
 
+    @Test
+    void shouldIsolateImmediateAndDelayedMessagesWithIdenticalRoutingKeys() {
+        this.context = new SpringApplicationBuilder(TestApplication.class)
+                .web(WebApplicationType.NONE)
+                .properties(properties())
+                .run();
+        DelayedOperations sender = this.context.getBean(DelayedOperations.class);
+        RabbitTemplate receiver = this.context.getBean(RabbitTemplate.class);
+        String orders = DelayedRabbitMessageSupport.deliveryQueue(ORDERS);
+        String prefixed = DelayedRabbitMessageSupport.deliveryQueue(PREFIXED_ORDERS);
+
+        sender.convertAndSend(PREFIXED_ORDERS, "immediate", payload -> Duration.ZERO);
+        assertThat(receiver.receiveAndConvert(prefixed, 10_000)).isEqualTo("immediate");
+        assertThat(receiver.receive(orders, 300)).isNull();
+
+        sender.convertAndSendBatch(ORDERS, List.of("now", "later"),
+                payload -> "now".equals(payload) ? Duration.ZERO : DELAY);
+        assertThat(receiver.receiveAndConvert(orders, 10_000)).isEqualTo("now");
+        assertThat(receiver.receiveAndConvert(orders, 10_000)).isEqualTo("later");
+        assertThat(receiver.receive(prefixed, 300)).isNull();
+    }
+
     private Map<String, Object> properties() {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("spring.application.name", "binary-delayed-rabbitmq-test");
@@ -116,6 +140,8 @@ class BinaryDelayedRabbitMqIT {
         properties.put("framework.rabbitmq.delayed.levels", 3);
         properties.put("framework.rabbitmq.delayed.tick-duration", "100ms");
         properties.put("framework.rabbitmq.delayed.destinations[0]", DESTINATION);
+        properties.put("framework.rabbitmq.delayed.destinations[1]", ORDERS);
+        properties.put("framework.rabbitmq.delayed.destinations[2]", PREFIXED_ORDERS);
         properties.put("framework.rabbitmq.delayed.dead-letter.enabled", false);
         return properties;
     }

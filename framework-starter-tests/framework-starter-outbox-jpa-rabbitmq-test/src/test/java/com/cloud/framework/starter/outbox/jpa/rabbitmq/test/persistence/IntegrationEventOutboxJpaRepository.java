@@ -21,12 +21,12 @@ public interface IntegrationEventOutboxJpaRepository extends JpaRepository<Integ
              group by o.batchId
             having count(o) = (select count(b) from IntegrationEventOutboxDO b where b.batchId = o.batchId)
                and count(o.retryCount) = count(o) and min(o.retryCount) >= 0
-               and min(o.retryCount) = max(o.retryCount) and max(o.retryCount) < :retryCount
+               and min(o.retryCount) = max(o.retryCount) and max(o.retryCount) < :overflowLimit
              order by min(o.updatedAt), o.batchId
             """)
-    List<String> findBatchIdsByStatusAndRetryCountLessThan(
+    List<String> findPendingBatchIds(
+            @Param("overflowLimit") int overflowLimit,
             @Param("status") OutboxStatus status,
-            @Param("retryCount") Integer retryCount,
             Pageable pageable
     );
 
@@ -42,12 +42,6 @@ public interface IntegrationEventOutboxJpaRepository extends JpaRepository<Integ
             """)
     Optional<OutboxClaim> prepareClaim(@Param("batchId") String batchId, @Param("token") String token,
             @Param("pending") OutboxStatus pending);
-
-    @Query("select count(distinct o.batchId) from IntegrationEventOutboxDO o where o.status = :status")
-    long countBatches(@Param("status") OutboxStatus status);
-
-    @Query("select min(o.createdAt) from IntegrationEventOutboxDO o where o.status = :status")
-    Instant oldest(@Param("status") OutboxStatus status);
 
     long countByBatchId(String batchId);
 

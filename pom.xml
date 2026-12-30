@@ -6,13 +6,14 @@
 
     <groupId>com.cloud</groupId>
     <artifactId>framework-starter</artifactId>
-    <version>0.6.0-SNAPSHOT</version>
+    <version>0.7.0-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>framework-starter</name>
     <description>Spring Boot starters for common capabilities</description>
 
     <modules>
+        <module>framework-starter-audit</module>
         <module>framework-starter-audit-actuator</module>
         <module>framework-starter-bom</module>
         <module>framework-starter-autoconfigure</module>

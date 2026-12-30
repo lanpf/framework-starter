@@ -1,5 +1,7 @@
 package com.cloud.framework.starter.lock.redis.redisson;
 
+import com.cloud.framework.kernel.error.FrameworkError;
+import com.cloud.framework.kernel.error.FrameworkException;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RLock;
 
@@ -11,9 +13,26 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RedissonLockTest {
+
+    @Test
+    void shouldRejectOverflowBeforeUsingRedisson() {
+        AtomicReference<Object[]> calls = new AtomicReference<>();
+        RLock delegate = rLock(calls);
+        Duration tooLong = Duration.ofNanos(Long.MAX_VALUE).plusNanos(1);
+        FrameworkException failure = assertThrows(FrameworkException.class,
+                () -> new RedissonLock(delegate, tooLong, false));
+        assertSame(FrameworkError.CONFIGURATION_INVALID, failure.getError());
+        assertEquals("100004", failure.getErrorCode());
+        assertEquals("FRAMEWORK: Invalid configuration", failure.getErrorMessage());
+        assertEquals("framework.lock.redis.lease-time must fit in nanoseconds.", failure.getMessage());
+        assertTrue(failure.getCause() instanceof ArithmeticException);
+        assertTrue(calls.get() == null);
+    }
 
     @Test
     void shouldUseWatchdogOverloadWhenAutoRenewalIsEnabled() throws InterruptedException {

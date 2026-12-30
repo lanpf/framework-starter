@@ -13,6 +13,23 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 
 class XxlJobSchedulerPropertiesTest {
     @Test
+    void shouldAcceptOnlyPortsInTheBindableRange() {
+        try (ValidatorFactory factory = Validation.byDefaultProvider().configure()
+                .messageInterpolator(new ParameterMessageInterpolator()).buildValidatorFactory()) {
+            Validator validator = factory.getValidator();
+            XxlJobSchedulerProperties properties = new XxlJobSchedulerProperties();
+            for (Integer port : new Integer[]{null, 0, 65536}) {
+                properties.setPort(port);
+                assertEquals(1, validator.validate(properties).size());
+            }
+            for (int port : new int[]{1, 65535}) {
+                properties.setPort(port);
+                assertTrue(validator.validate(properties).isEmpty());
+            }
+        }
+    }
+
+    @Test
     void shouldNotCreateOrRegisterAnExecutorByDefault() {
         try (AnnotationConfigApplicationContext context =
                      new AnnotationConfigApplicationContext(XxlJobSchedulerAutoConfiguration.class)) {

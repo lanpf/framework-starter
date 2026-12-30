@@ -4,6 +4,7 @@ import com.cloud.framework.starter.message.rabbitmq.delayed.template.BinaryDelay
 import com.cloud.framework.starter.message.rabbitmq.delayed.template.DelayedRabbitTemplate;
 import com.cloud.framework.starter.message.rabbitmq.delayed.topology.BinaryDelayedRabbitTopologyDeclarer;
 import com.cloud.framework.starter.message.rabbitmq.delayed.topology.DelayedRabbitTopologyDeclarer;
+import com.cloud.framework.starter.message.rabbitmq.internal.RabbitTemplateValidation;
 import com.cloud.framework.starter.message.rabbitmq.reliability.RabbitPublisherConfirm;
 import com.cloud.framework.starter.message.rabbitmq.topology.RabbitTopologyInitializer;
 import org.springframework.amqp.core.AmqpAdmin;
@@ -16,8 +17,10 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 
 @AutoConfiguration
+@Import(RabbitTemplateValidation.class)
 @AutoConfigureAfter(
         value = RabbitAutoConfiguration.class,
         name = "com.cloud.framework.starter.message.converter.MessageConverterAutoConfiguration"

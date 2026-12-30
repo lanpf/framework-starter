@@ -8,10 +8,10 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.cloud.framework.kernel.error.FrameworkException;
-import com.cloud.framework.message.error.MessageError;
 import com.cloud.framework.starter.message.rabbitmq.RabbitMessageProperties;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.springframework.amqp.core.Message;
@@ -22,6 +22,30 @@ import org.springframework.amqp.rabbit.core.RabbitOperations;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 
 class RabbitPublisherConfirmTest {
+    @Test
+    void shouldClassifyCancelledSingleAndBatchConfirmationsAsFailed() {
+        RabbitPublisherConfirm confirm = new RabbitPublisherConfirm(confirmProperties());
+        assertThatThrownBy(() -> confirm.sendConfirmed(data -> data.getFuture().cancel(false)))
+                .isInstanceOf(FrameworkException.class).hasFieldOrPropertyWithValue("errorCode", "100402")
+                .hasCauseInstanceOf(CancellationException.class);
+        CorrelationData cancelled = new CorrelationData();
+        cancelled.getFuture().cancel(false);
+        RabbitTemplate template = scopedRabbitTemplate();
+        assertThatThrownBy(() -> confirm.sendBatch(template, operations -> List.of(confirmed(true, null), cancelled)))
+                .isInstanceOf(FrameworkException.class).hasFieldOrPropertyWithValue("errorCode", "100402")
+                .hasRootCauseInstanceOf(CancellationException.class);
+    }
+
+    @Test
+    void shouldRejectOverflowBeforeSendingEvenWithoutPropertyBinding() {
+        RabbitMessageProperties properties = confirmProperties();
+        properties.getProducer().setConfirmTimeout(Duration.ofMillis(Long.MAX_VALUE).plusMillis(1));
+        assertThatThrownBy(() -> new RabbitPublisherConfirm(properties))
+                .isInstanceOf(FrameworkException.class).hasFieldOrPropertyWithValue("errorCode", "100004")
+                .hasMessageContaining("framework.rabbitmq.producer.confirm-timeout")
+                .hasCauseInstanceOf(ArithmeticException.class);
+    }
+
     @Test
     void shouldPreserveNativeSendingWhenReliabilityModeIsMissing() {
         RabbitMessageProperties properties = new RabbitMessageProperties();
@@ -36,6 +60,15 @@ class RabbitPublisherConfirmTest {
 
         assertThat(nativeSenderCalled).isTrue();
         assertThat(confirmSenderCalled).isFalse();
+    }
+
+    @Test
+    void shouldCheckBothSenderArgumentsBeforeSelectingAnExecutionPath() {
+        var confirm = new RabbitPublisherConfirm(new RabbitMessageProperties());
+        assertThatThrownBy(() -> confirm.send(() -> { throw new AssertionError("Unexpected send"); }, null))
+                .hasFieldOrPropertyWithValue("errorCode", "100001");
+        assertThatThrownBy(() -> confirm.send(null, data -> {}))
+                .hasFieldOrPropertyWithValue("errorCode", "100001");
     }
 
     @Test
@@ -60,7 +93,7 @@ class RabbitPublisherConfirmTest {
                 correlationData -> correlationData.getFuture()
                         .complete(new CorrelationData.Confirm(false, "private broker reason"))
         )).isInstanceOf(FrameworkException.class)
-                .hasFieldOrPropertyWithValue("errorCode", MessageError.PUBLISHER_CONFIRM_FAILED.errorCode())
+                .hasFieldOrPropertyWithValue("errorCode", "100402")
                 .hasMessageContaining("nack").hasMessageNotContaining("private broker reason");
     }
 
@@ -82,7 +115,7 @@ class RabbitPublisherConfirmTest {
                     correlationData.getFuture().complete(new CorrelationData.Confirm(true, null));
                 }
         )).isInstanceOf(FrameworkException.class)
-                .hasFieldOrPropertyWithValue("errorCode", MessageError.MESSAGE_RETURNED.errorCode())
+                .hasFieldOrPropertyWithValue("errorCode", "100403")
                 .hasMessageContaining("replyCode=312").hasMessageNotContaining("NO_ROUTE");
     }
 
@@ -98,8 +131,20 @@ class RabbitPublisherConfirmTest {
                 correlationData -> {
                 }
         )).isInstanceOf(FrameworkException.class)
-                .hasFieldOrPropertyWithValue("errorCode", MessageError.PUBLISHER_CONFIRM_TIMEOUT.errorCode())
+                .hasFieldOrPropertyWithValue("errorCode", "100401")
                 .hasMessageContaining("timed out");
+    }
+
+    @Test
+    void shouldPreserveInterruptWhenConfirmedSendCannotFinish() {
+        var confirm = new RabbitPublisherConfirm(confirmProperties());
+        try {
+            assertThatThrownBy(() -> confirm.sendConfirmed(data -> Thread.currentThread().interrupt()))
+                    .hasFieldOrPropertyWithValue("errorCode", "100400");
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test
@@ -121,7 +166,7 @@ class RabbitPublisherConfirmTest {
 
         assertThatThrownBy(() -> publisherConfirm.sendBatch(rabbitTemplate, operations -> List.of()))
                 .isInstanceOf(FrameworkException.class)
-                .hasFieldOrPropertyWithValue("errorCode", MessageError.PUBLISHER_CONFIRM_REQUIRED.errorCode())
+                .hasFieldOrPropertyWithValue("errorCode", "100004")
                 .hasMessageContaining("requires publisher-confirm");
         verifyNoInteractions(rabbitTemplate);
     }
@@ -135,18 +180,23 @@ class RabbitPublisherConfirmTest {
                 rabbitTemplate,
                 operations -> List.of(confirmed(true, null), confirmed(false, "private broker reason"))
         )).isInstanceOf(FrameworkException.class)
-                .hasFieldOrPropertyWithValue("errorCode", MessageError.PUBLISHER_CONFIRM_FAILED.errorCode())
+                .hasFieldOrPropertyWithValue("errorCode", "100402")
                 .hasMessageContaining("nack").hasMessageNotContaining("private broker reason");
     }
 
     @Test
-    void shouldClassifyNullBatchConfirmResultAsConfirmFailure() {
+    void shouldRejectMissingBatchConfirmationsAsInvalidState() {
         RabbitPublisherConfirm publisherConfirm = new RabbitPublisherConfirm(confirmProperties());
         RabbitTemplate rabbitTemplate = scopedRabbitTemplate();
 
+        assertThatThrownBy(() -> publisherConfirm.sendBatch(rabbitTemplate, operations -> List.of()))
+                .hasFieldOrPropertyWithValue("errorCode", "100002");
+        assertThatThrownBy(() -> publisherConfirm.sendBatch(rabbitTemplate,
+                operations -> java.util.Collections.singletonList(null)))
+                .hasFieldOrPropertyWithValue("errorCode", "100002");
         assertThatThrownBy(() -> publisherConfirm.sendBatch(rabbitTemplate, operations -> null))
                 .isInstanceOf(FrameworkException.class)
-                .hasFieldOrPropertyWithValue("errorCode", MessageError.PUBLISHER_CONFIRM_FAILED.errorCode());
+                .hasFieldOrPropertyWithValue("errorCode", "100002");
     }
 
     @Test
@@ -158,6 +208,25 @@ class RabbitPublisherConfirmTest {
         assertThatThrownBy(() -> publisherConfirm.sendBatch(rabbitTemplate, operations -> {
             throw failure;
         })).isSameAs(failure);
+    }
+
+    @Test
+    void shouldFailClosedOnBatchTimeoutAndPreserveInterruptStatus() {
+        RabbitMessageProperties properties = confirmProperties();
+        properties.getProducer().setConfirmTimeout(Duration.ofMillis(5));
+        RabbitPublisherConfirm confirm = new RabbitPublisherConfirm(properties);
+        RabbitTemplate template = scopedRabbitTemplate();
+        assertThatThrownBy(() -> confirm.sendBatch(template, operations -> List.of(new CorrelationData())))
+                .hasFieldOrPropertyWithValue("errorCode", "100401");
+        try {
+            assertThatThrownBy(() -> confirm.sendBatch(template, operations -> {
+                Thread.currentThread().interrupt();
+                return List.of(new CorrelationData());
+            })).hasFieldOrPropertyWithValue("errorCode", "100400");
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     private RabbitTemplate scopedRabbitTemplate() {

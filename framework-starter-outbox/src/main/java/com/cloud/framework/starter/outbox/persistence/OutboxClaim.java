@@ -8,6 +8,6 @@ public record OutboxClaim(String batchId, String token, Long size, Integer retry
         Require.notBlank(batchId, "Outbox claim batch ID must not be blank.");
         Require.notBlank(token, "Outbox claim token must not be blank.");
         Require.positive(size, "Outbox claim size must be positive.");
-        Require.state(retryCount != null && retryCount >= 0, "Outbox retry count must be nonnegative.");
+        Require.satisfies(retryCount, count -> count >= 0, "Outbox retry count must be nonnegative.");
     }
 }

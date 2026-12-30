@@ -1,10 +1,11 @@
 package com.cloud.framework.starter.message.rabbitmq;
 
 import com.cloud.framework.message.support.MessageConverterNames;
+import com.cloud.framework.starter.message.rabbitmq.internal.RabbitHandlerMethodFactory;
+import com.cloud.framework.starter.message.rabbitmq.reliability.RabbitMonitor;
 import com.cloud.framework.starter.message.rabbitmq.reliability.RabbitPublisherConfirm;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.amqp.rabbit.annotation.RabbitListenerConfigurer;
-import org.springframework.amqp.rabbit.listener.adapter.AmqpMessageHandlerMethodFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
 import org.springframework.amqp.support.converter.MessageConverter;
@@ -32,11 +33,11 @@ import java.util.List;
 @ConditionalOnClass(RabbitTemplate.class)
 @EnableConfigurationProperties(RabbitMessageProperties.class)
 public class RabbitMessageAutoConfiguration {
-
     @Bean
     @ConditionalOnMissingBean
-    public RabbitPublisherConfirm rabbitPublisherConfirm(RabbitMessageProperties properties) {
-        return new RabbitPublisherConfirm(properties);
+    public RabbitPublisherConfirm rabbitPublisherConfirm(
+            RabbitMessageProperties properties, ObjectProvider<RabbitMonitor> monitors) {
+        return new RabbitPublisherConfirm(properties, monitors.getIfAvailable());
     }
 
     @Bean
@@ -59,16 +60,13 @@ public class RabbitMessageAutoConfiguration {
             BeanFactory beanFactory
     ) {
         return registrar -> {
-            AmqpMessageHandlerMethodFactory defaultFactory = new AmqpMessageHandlerMethodFactory();
+            RabbitHandlerMethodFactory defaultFactory = new RabbitHandlerMethodFactory(
+                    beanFactory, messageConverter, conversionService);
 
             Validator validator = registrar.getValidator();
             if (validator != null) {
                 defaultFactory.setValidator(validator);
             }
-
-            conversionService.ifUnique(defaultFactory::setConversionService);
-            defaultFactory.setBeanFactory(beanFactory);
-            messageConverter.ifAvailable(defaultFactory::setMessageConverter);
 
             List<HandlerMethodArgumentResolver> customArgumentsResolvers =
                     new ArrayList<>(registrar.getCustomMethodArgumentResolvers());

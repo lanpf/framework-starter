@@ -5,9 +5,11 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.DateTimeParseException;
 import java.time.format.SignStyle;
 import java.time.temporal.ChronoField;
 import java.time.temporal.TemporalAccessor;
+import java.time.temporal.TemporalQuery;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
@@ -41,6 +43,18 @@ enum SmartDateTimePattern {
 
     static String defaultLocalTimePattern() {
         return DATE_HOUR_MINUTE_SECOND_MILLISECOND.getTimePattern();
+    }
+
+    static <T> T parseConfigured(String source, DateTimeFormatter formatter, TemporalQuery<T> query) {
+        if (formatter == null) {
+            return null;
+        }
+        try {
+            return formatter.parse(source, query);
+        } catch (DateTimeParseException ignored) {
+            // The smart patterns and Jackson ISO parser remain valid alternatives.
+            return null;
+        }
     }
 
     static SmartDateTimePattern match(String source) {

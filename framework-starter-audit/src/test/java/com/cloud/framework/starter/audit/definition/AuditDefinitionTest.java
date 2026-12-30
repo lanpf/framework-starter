@@ -90,7 +90,8 @@ class AuditDefinitionTest {
     @Test
     void shouldRequireParameterMetadataOnlyForActualReferences() throws Exception {
         Method method = Api.class.getMethod("publish", Command.class);
-        AuditExpressions expressions = new AuditExpressions(method, new DefaultParameterNameDiscoverer() {
+        AuditExpressions expressions = new AuditExpressions("@Audit " + AuditDefinition.formatMethodSignature(method),
+                method, new DefaultParameterNameDiscoverer() {
             @Override
             public String[] getParameterNames(Method target) {
                 return null;
@@ -106,7 +107,8 @@ class AuditDefinitionTest {
     @Test
     void shouldDistinguishNamedArgumentsFromReturnRoot() throws Exception {
         Method method = Api.class.getMethod("publish", Command.class);
-        AuditExpressions expressions = new AuditExpressions(method, new DefaultParameterNameDiscoverer());
+        AuditExpressions expressions = new AuditExpressions("@Audit " + AuditDefinition.formatMethodSignature(method),
+                method, new DefaultParameterNameDiscoverer());
         SimpleEvaluationContext context = SimpleEvaluationContext.forReadOnlyDataBinding().build();
         context.setVariable("cmd", new Command("config", 12, "op-123"));
 
@@ -259,7 +261,7 @@ class AuditDefinitionTest {
             BeanInitializationException failure = assertThrows(BeanInitializationException.class,
                     () -> enable(context, MissingAction.class));
             assertTrue(failure.getCause() instanceof FrameworkException);
-            assertTrue(failure.getMessage().contains("MissingAction.run"));
+            assertTrue(failure.getMessage().contains("MissingAction#run("));
             assertTrue(failure.getMessage().contains("action"));
         }
     }

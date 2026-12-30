@@ -5,7 +5,6 @@ import com.cloud.framework.audit.AuditPolicy;
 import com.cloud.framework.audit.AuditRecord;
 import com.cloud.framework.audit.AuditRecorder;
 import com.cloud.framework.kernel.error.FrameworkException;
-import com.cloud.framework.kernel.validation.Require;
 import com.cloud.framework.starter.audit.definition.AuditDefinition;
 import com.cloud.framework.starter.audit.definition.AuditDefinitionRegistry;
 import com.cloud.framework.starter.audit.failure.AuditError;
@@ -25,7 +24,7 @@ import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.util.ClassUtils;
 
 @RequiredArgsConstructor
-public final class AuditInterceptor implements MethodInterceptor, AutoCloseable {
+public final class AuditInterceptor implements MethodInterceptor {
     private final AuditDefinitionRegistry definitionRegistry;
     private final AuditPrincipalResolver principalResolver;
     private final AuditSnapshotter snapshotter;
@@ -33,11 +32,6 @@ public final class AuditInterceptor implements MethodInterceptor, AutoCloseable 
     private final Clock clock;
     private final AuditFailureHandler failureHandler;
     private final AuditFailureFallback fallback = new AuditFailureFallback();
-
-    @Override
-    public void close() {
-        fallback.close();
-    }
 
     @Override
     public Object invoke(MethodInvocation invocation) throws Throwable {
@@ -48,15 +42,18 @@ public final class AuditInterceptor implements MethodInterceptor, AutoCloseable 
         AuditDefinition definition = definitionRegistry.get(method, targetClass);
         if (definition == null) {
             AuditPolicy policy = AuditPolicy.REQUIRED;
+            String methodSignature = AuditDefinition.formatMethodSignature(method);
+            Exception failure = FrameworkException.illegalState("Missing startup audit definition for " + methodSignature);
             try {
                 Audit audit = AnnotatedElementUtils.findMergedAnnotation(method, Audit.class);
-                Require.state(audit != null, "Cannot determine audit policy for " + method);
-                policy = audit.policy();
-                definition = definitionRegistry.resolve(targetClass, method, audit);
-            } catch (Exception failure) {
-                report(policy, method.toGenericString(), AuditFailure.Stage.BEFORE_INVOKE, failure, null);
-                return invocation.proceed();
+                if (audit != null) {
+                    policy = audit.policy();
+                }
+            } catch (RuntimeException lookupFailure) {
+                failure = lookupFailure;
             }
+            report(policy, methodSignature, AuditFailure.Stage.BEFORE_INVOKE, failure, null);
+            return invocation.proceed();
         }
         AuditInvocation call;
         try {
@@ -98,7 +95,7 @@ public final class AuditInterceptor implements MethodInterceptor, AutoCloseable 
 
     private void report(AuditDefinition definition, AuditFailure.Stage stage, Exception failure, Throwable original) {
         String source = stage == AuditFailure.Stage.WRITE
-                ? ClassUtils.getUserClass(recorder).getName() : definition.source();
+                ? ClassUtils.getUserClass(recorder).getName() : definition.methodSignature();
         report(definition.policy(), source, stage, failure, original);
     }
 

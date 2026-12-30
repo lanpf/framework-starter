@@ -36,4 +36,4 @@ mvn -Pintegration-tests -pl :framework-starter-audit-actuator-test -am verify -D
 | 主体解析入参 | 解析器收到目标方法、目标类型与实参，可从入参基类回退取主体 |
 | 严重错误 | 写入器抛出的 LinkageError 传播至调用方 |
 
-在本模块 `target/failsafe-reports/` 检查 24 项通过、零失败和跳过。内存仓库验证同步写入，不覆盖生产存储持久性、故障补写或日志采集系统。
+在本模块 `target/failsafe-reports/` 检查 25 项通过、零失败和跳过。内存仓库验证同步写入，不覆盖生产存储持久性、故障补写或日志采集系统。

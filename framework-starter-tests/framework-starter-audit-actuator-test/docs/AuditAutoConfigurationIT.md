@@ -11,10 +11,9 @@ mvn -Pintegration-tests -pl :framework-starter-audit-actuator-test -am verify -D
 | 场景 | 观察点与预期 |
 | --- | --- |
 | Boot 默认线程池 | 注入的 Executor 是 applicationTaskExecutor，未指定执行器的异步方法在线程名前缀为 business- 的线程执行 |
-| 应用自定义线程池 | 业务注入获得应用执行器，诊断执行器是独立实例 |
-| 同名替换 | 自定义 auditFailureTaskExecutor 收到一次诊断任务 |
-| 自定义诊断处理器 | 不创建默认诊断线程池，应用线程池仍存在 |
+| 应用自定义线程池 | 仅有应用执行器，业务注入获得同一实例 |
+| 自定义诊断处理器 | 按接口注入自定义处理器，应用线程池仍存在 |
 | 仅有专用子类型写入器 | 真实代理调用后 Actuator 内存仓库新增一条记录，专用写入器未收到记录 |
 | 同时存在通用和专用写入器 | 只调用一次自定义通用写入器，默认写入器退让，仓库为空 |
 
-检查本模块 `target/failsafe-reports/`，预期 6 项通过且无跳过。事务和存储保障由[原子性场景](AuditAtomicityIT.md)单独验证。
+检查本模块 `target/failsafe-reports/`，预期 5 项通过且无跳过。事务和存储保障由[原子性场景](AuditAtomicityIT.md)单独验证。

@@ -23,7 +23,6 @@ import io.micrometer.core.instrument.MeterRegistry;
 import java.lang.reflect.Method;
 import java.time.Clock;
 import java.util.List;
-import java.util.concurrent.Executor;
 
 import org.aopalliance.intercept.MethodInterceptor;
 import org.springframework.aop.Advisor;
@@ -33,14 +32,12 @@ import org.springframework.aop.support.DefaultPointcutAdvisor;
 import org.springframework.aop.support.StaticMethodMatcherPointcut;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.task.ThreadPoolTaskExecutorBuilder;
 import org.springframework.context.EnvironmentAware;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -49,7 +46,6 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.context.annotation.Role;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.env.Environment;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 /** 按审计开关选择同步方法审计或强制声明检查。 */
 @AutoConfiguration
@@ -109,23 +105,10 @@ public class AuditAutoConfiguration implements EnvironmentAware {
             }
         }
 
-        // 仅供显式限定的诊断路径使用，避免影响 Boot 默认执行器及业务注入。
-        @Bean(name = AuditFailureHandler.AUDIT_FAILURE_EXECUTOR_BEAN_NAME, defaultCandidate = false)
-        @ConditionalOnMissingBean(value = AuditFailureHandler.class, name = AuditFailureHandler.AUDIT_FAILURE_EXECUTOR_BEAN_NAME)
-        ThreadPoolTaskExecutor auditFailureTaskExecutor(ObjectProvider<ThreadPoolTaskExecutorBuilder> builder) {
-            return builder.getIfUnique(ThreadPoolTaskExecutorBuilder::new)
-                    .threadNamePrefix("audit-failure-")
-                    .corePoolSize(1)
-                    .maxPoolSize(1)
-                    .queueCapacity(1024)
-                    .build();
-        }
-
         @Bean
         @ConditionalOnMissingBean(AuditFailureHandler.class)
-        AuditFailureHandler auditFailureHandler(ObjectProvider<MeterRegistry> meters,
-                                                @Qualifier(AuditFailureHandler.AUDIT_FAILURE_EXECUTOR_BEAN_NAME) Executor executor) {
-            return new DefaultAuditFailureHandler(meters.getIfAvailable(), executor);
+        AuditFailureHandler auditFailureHandler(ObjectProvider<MeterRegistry> meters) {
+            return new DefaultAuditFailureHandler(meters.getIfAvailable());
         }
 
         @Bean

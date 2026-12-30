@@ -29,6 +29,8 @@ import org.springframework.context.annotation.Import;
 @EnableConfigurationProperties(DelayedRabbitProperties.class)
 public class DelayedRabbitAutoConfiguration {
 
+    public static final String DELAYED_RABBIT_TOPOLOGY_INITIALIZER_BEAN_NAME = "delayedRabbitTopologyInitializer";
+
     @Bean
     @ConditionalOnMissingBean
     @ConditionalOnBean(AmqpAdmin.class)
@@ -39,8 +41,8 @@ public class DelayedRabbitAutoConfiguration {
         return new BinaryDelayedRabbitTopologyDeclarer(amqpAdmin, topologyRegistry);
     }
 
-    @Bean
-    @ConditionalOnMissingBean(name = "delayedRabbitTopologyInitializer")
+    @Bean(name = DELAYED_RABBIT_TOPOLOGY_INITIALIZER_BEAN_NAME)
+    @ConditionalOnMissingBean(name = DELAYED_RABBIT_TOPOLOGY_INITIALIZER_BEAN_NAME)
     @ConditionalOnBean(DelayedRabbitTopologyDeclarer.class)
     public RabbitTopologyInitializer delayedRabbitTopologyInitializer(
             DelayedRabbitTopologyDeclarer topologyDeclarer,

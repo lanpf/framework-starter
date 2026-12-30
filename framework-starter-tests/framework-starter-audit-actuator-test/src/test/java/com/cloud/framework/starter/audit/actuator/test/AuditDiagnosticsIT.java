@@ -23,22 +23,20 @@ import com.cloud.framework.starter.audit.failure.AuditFailureHandler;
 import com.cloud.framework.starter.audit.failure.DefaultAuditFailureHandler;
 import com.cloud.framework.starter.audit.invocation.AuditSnapshotter;
 import com.cloud.framework.starter.audit.resolver.AuditPrincipalResolver;
-import com.cloud.framework.starter.webflux.error.WebFluxExceptionHandler;
-import com.cloud.framework.starter.webmvc.error.WebMvcExceptionHandler;
+import com.cloud.framework.starter.web.flux.error.WebFluxExceptionHandler;
+import com.cloud.framework.starter.web.mvc.error.WebMvcExceptionHandler;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.BeanInitializationException;
@@ -138,238 +136,160 @@ class AuditDiagnosticsIT {
                 assertEquals(100, context.getBean(Writer.class).calls);
                 assertEquals(2, capture.count("Audit diagnostic failed"));
             }
-            assertEquals(4, capture.count("Audit diagnostic failed"));
-            assertEquals(2, capture.appender.list.stream()
-                    .filter(event -> event.getFormattedMessage().contains("count=49 ")).count());
+            assertEquals(2, capture.count("Audit diagnostic failed"));
         }
     }
 
     @Test
-    void shouldRestoreRejectedOverflowAndDrainEachPolicyOnceOnClose() throws Exception {
-        var rejected = new AtomicInteger();
+    void shouldSeparateStagesSourcesErrorCodesAndInstances() {
         try (var capture = new Capture(DefaultAuditFailureHandler.class)) {
-            var handler = new DefaultAuditFailureHandler(null, task -> {
-                rejected.incrementAndGet();
-                throw new RejectedExecutionException("full");
+            var handler = new DefaultAuditFailureHandler(null);
+            var first = new AuditFailure(AuditPolicy.REQUIRED, AuditFailure.Stage.WRITE, "a",
+                    FrameworkException.illegalArgument("private-1"));
+            handler.handle(first);
+            handler.handle(new AuditFailure(first.policy(), first.stage(), first.source(),
+                    FrameworkException.illegalArgument("private-2")));
+            assertEquals(1, capture.count("Method audit failed"));
+            handler.handle(new AuditFailure(first.policy(), first.stage(), first.source(), FrameworkException.illegalState()));
+            handler.handle(new AuditFailure(first.policy(), first.stage(), "b", first.cause()));
+            handler.handle(new AuditFailure(first.policy(), AuditFailure.Stage.AFTER_INVOKE, first.source(), first.cause()));
+            handler.handle(new AuditFailure(AuditPolicy.BEST_EFFORT, first.stage(), first.source(), first.cause()));
+            new DefaultAuditFailureHandler(null).handle(first);
+            assertEquals(6, capture.count("Method audit failed"));
+            for (var event : capture.appender.list) {
+                assertFalse(event.getFormattedMessage().contains("private-"));
+                assertTrue(event.getThrowableProxy() == null);
+            }
+        }
+    }
+
+    @Test
+    void shouldKeepLoggingAndPropagatingWhenRegistryFails() {
+        try (var capture = new Capture(DefaultAuditFailureHandler.class);
+             var fallback = new Capture(AuditFailureFallback.class);
+             var context = start(false, null, true)) {
+            var attempts = new AtomicInteger();
+            context.getBean(SimpleMeterRegistry.class).config().onMeterAdded(meter -> {
+                attempts.incrementAndGet();
+                throw new IllegalStateException("registry unavailable");
             });
-            try (handler) {
-                for (int i = 0; i < 32; i++) {
-                    handler.handle(new AuditFailure(AuditPolicy.REQUIRED, AuditFailure.Stage.WRITE, "writer" + i, null));
-                }
-                var start = new CyclicBarrier(8);
-                ExecutorService pool = Executors.newFixedThreadPool(8);
-                try {
-                    List<Future<?>> tasks = new ArrayList<>();
-                    for (int i = 0; i < 8; i++) {
-                        AuditPolicy policy = i % 2 == 0 ? AuditPolicy.REQUIRED : AuditPolicy.BEST_EFFORT;
-                        tasks.add(pool.submit(() -> {
-                            start.await(10, TimeUnit.SECONDS);
-                            for (int j = 0; j < 25; j++) {
-                                handler.handle(new AuditFailure(policy, AuditFailure.Stage.WRITE, "late" + j, null));
-                            }
-                            return null;
-                        }));
-                    }
-                    for (Future<?> task : tasks) {
-                        task.get(10, TimeUnit.SECONDS);
-                    }
-                } finally {
-                    pool.shutdownNow();
-                    assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
-                }
-                assertEquals(34, rejected.get());
-                assertEquals(0, capture.count("Method audit failed"));
+            for (int i = 0; i < 3; i++) {
+                assertEquals("done", context.getBean(Ordinary.class).run());
+                var error = assertThrows(FrameworkException.class, context.getBean(Required.class)::run);
+                assertEquals("storage unavailable", error.getCause().getMessage());
             }
-            handler.close();
-            assertEquals(34, capture.count("Method audit failed"));
-            List<String> messages = capture.appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
-            assertEquals(32, messages.stream().filter(message -> message.contains("source=writer")
-                    && message.contains("count=1 ")).count());
-            for (AuditPolicy policy : AuditPolicy.values()) {
-                assertEquals(1, messages.stream().filter(message -> message.contains("policy=" + policy + " ")
-                        && message.contains("source=other type=other ") && message.contains("count=100 ")).count());
-            }
+            assertTrue(attempts.get() > 0);
+            assertEquals(6, context.getBean(Writer.class).calls);
+            assertEquals(2, capture.count("Method audit failed"));
+            assertEquals(0, fallback.count("Audit diagnostic failed"));
         }
     }
 
     @Test
-    void shouldClaimBlockedSubmissionBeforeLateRejectionAndIgnoreStaleTask() throws Exception {
-        verifyBlockedSubmission(true);
-    }
-
-    @Test
-    void shouldRestoreLateRejectionBeforeCloseAndIgnoreStaleTask() throws Exception {
-        verifyBlockedSubmission(false);
-    }
-
-    private void verifyBlockedSubmission(boolean closeFirst) throws Exception {
-        var entered = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var submitted = new AtomicReference<Runnable>();
+    void shouldIsolatePolicyCapacityAndCountConcurrentFailures() throws Exception {
+        var meters = new SimpleMeterRegistry();
         try (var capture = new Capture(DefaultAuditFailureHandler.class)) {
-            var handler = new DefaultAuditFailureHandler(null, task -> {
-                submitted.set(task);
-                entered.countDown();
-                try {
-                    assertTrue(release.await(10, TimeUnit.SECONDS));
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new AssertionError(interrupted);
-                }
-                throw new RejectedExecutionException("late rejection");
-            });
-            var failure = new AuditFailure(AuditFailure.Stage.WRITE, null);
-            ExecutorService pool = Executors.newFixedThreadPool(2);
-            try {
-                Future<?> submitting = pool.submit(() -> handler.handle(failure));
-                assertTrue(entered.await(5, TimeUnit.SECONDS));
-                pool.submit(() -> {
-                    for (int i = 0; i < 100; i++) {
-                        handler.handle(failure);
-                    }
-                    if (closeFirst) {
-                        handler.close();
-                    }
-                }).get(5, TimeUnit.SECONDS);
-                assertEquals(closeFirst ? 2 : 0, capture.count("Method audit failed"));
-                release.countDown();
-                submitting.get(5, TimeUnit.SECONDS);
-                submitted.get().run();
-                assertEquals(closeFirst ? 2 : 0, capture.count("Method audit failed"));
-                handler.close();
-                submitted.get().run();
-                handler.handle(failure);
-                handler.close();
-                assertEquals(closeFirst ? 2 : 1, capture.count("Method audit failed"));
-                List<String> messages = capture.appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
-                if (closeFirst) {
-                    assertEquals(1, messages.stream().filter(message -> message.contains("count=1 ")).count());
-                    assertEquals(1, messages.stream().filter(message -> message.contains("count=100 ")).count());
-                } else {
-                    assertEquals(1, messages.stream().filter(message -> message.contains("count=101 ")).count());
-                }
-            } finally {
-                release.countDown();
-                handler.close();
-                pool.shutdownNow();
-                assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+            var handler = new DefaultAuditFailureHandler(meters);
+            for (int i = 0; i < 40; i++) {
+                handler.handle(new AuditFailure(AuditPolicy.BEST_EFFORT, AuditFailure.Stage.WRITE, "writer" + i, null));
             }
+            assertEquals(32, capture.count("Method audit failed"));
+            var failure = new AuditFailure(AuditPolicy.REQUIRED, AuditFailure.Stage.WRITE, "writer0",
+                    FrameworkException.illegalArgument("private detail"));
+            concurrently(() -> handler.handle(failure));
+            assertEquals(40, meters.get("framework.audit.failures").tag("policy", "best_effort").counter().count());
+            assertEquals(200, meters.get("framework.audit.failures").tag("policy", "required").counter().count());
+            assertEquals(33, capture.count("Method audit failed"));
+            var event = capture.appender.list.get(32);
+            assertEquals("ERROR", event.getLevel().toString());
+            assertTrue(event.getFormattedMessage().contains("type=100001 outcome=REPORTED"));
+            assertFalse(event.getFormattedMessage().contains("private detail"));
+        } finally {
+            meters.close();
         }
     }
 
     @Test
-    void shouldEmitEverySummaryExactlyOnceWhenWorkersAndCloseCompete() throws Exception {
-        try (var capture = new Capture(DefaultAuditFailureHandler.class)) {
-            List<Runnable> queue = new ArrayList<>();
-            var handler = new DefaultAuditFailureHandler(null, queue::add);
-            for (int i = 0; i < 32; i++) {
-                var failure = new AuditFailure(AuditPolicy.REQUIRED, AuditFailure.Stage.WRITE, "writer" + i, null);
-                handler.handle(failure);
-                handler.handle(failure);
-                handler.handle(failure);
-            }
-            assertEquals(32, queue.size());
-            var start = new CyclicBarrier(6);
-            ExecutorService pool = Executors.newFixedThreadPool(6);
-            try {
-                List<Future<?>> workers = new ArrayList<>();
-                for (int i = 0; i < 6; i++) {
-                    boolean closing = i < 2;
-                    workers.add(pool.submit(() -> {
-                        start.await(10, TimeUnit.SECONDS);
-                        if (closing) {
-                            handler.close();
-                        } else {
-                            queue.forEach(Runnable::run);
-                        }
-                        return null;
-                    }));
-                }
-                for (Future<?> worker : workers) {
-                    worker.get(10, TimeUnit.SECONDS);
-                }
-            } finally {
-                handler.close();
-                pool.shutdownNow();
-                assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
-            }
-            assertEquals(64, capture.count("Method audit failed"));
-            List<String> messages = capture.appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
-            for (int i = 0; i < 32; i++) {
-                String source = "source=writer" + i + " ";
-                for (int count = 1; count <= 2; count++) {
-                    String value = "count=" + count + " ";
-                    assertEquals(1, messages.stream().filter(log -> log.contains(source) && log.contains(value)).count());
-                }
+    void shouldThrottleConcurrentFallbackByHandlerErrorWithoutSuppressingCalls() throws Exception {
+        try (var capture = new Capture(AuditFailureFallback.class)) {
+            var fallback = new AuditFailureFallback();
+            var calls = new AtomicInteger();
+            var failure = new AuditFailure(AuditPolicy.REQUIRED, AuditFailure.Stage.WRITE, "writer",
+                    new IllegalStateException("private writer"));
+            AuditFailureHandler broken = ignored -> {
+                calls.incrementAndGet();
+                throw new IllegalStateException("private handler");
+            };
+            concurrently(() -> fallback.report(broken, failure));
+            assertEquals(200, calls.get());
+            assertEquals(1, capture.count("Audit diagnostic failed"));
+            fallback.report(ignored -> {
+                throw new IllegalArgumentException("private handler");
+            }, failure);
+            assertEquals(2, capture.count("Audit diagnostic failed"));
+            for (var event : capture.appender.list) {
+                assertEquals("ERROR", event.getLevel().toString());
+                assertTrue(event.getFormattedMessage().contains("outcome=HANDLER_FAILED"));
+                assertFalse(event.getFormattedMessage().contains("private"));
             }
         }
     }
 
-    @Test
-    void shouldIsolateBackendFailuresForClaimedQueuedAndRemainingSummaries() {
-        Logger logger = (Logger) LoggerFactory.getLogger(DefaultAuditFailureHandler.class);
-        List<String> attempts = new ArrayList<>();
-        var backend = new ListAppender<ILoggingEvent>() {
-            @Override
-            public void doAppend(ILoggingEvent event) {
-                if (!event.getMessage().startsWith("Method audit failed")) {
-                    return;
-                }
-                attempts.add(event.getFormattedMessage());
-                // 在 Logback 自身的 append 异常保护之外模拟后端失败。
-                if (attempts.size() <= 3 || attempts.size() == 6) {
-                    throw new IllegalStateException("backend offline");
-                }
-                super.doAppend(event);
-            }
-        };
-        List<Runnable> queue = new ArrayList<>();
-        var handler = new DefaultAuditFailureHandler(null, queue::add);
-        backend.start();
-        logger.addAppender(backend);
+    private static void concurrently(Runnable action) throws Exception {
+        var start = new CyclicBarrier(8);
+        ExecutorService pool = Executors.newFixedThreadPool(8);
         try {
-            for (int i = 0; i < 4; i++) {
-                var failure = new AuditFailure(AuditPolicy.REQUIRED, AuditFailure.Stage.WRITE, "source" + i, null);
-                handler.handle(failure);
-                handler.handle(failure);
-                handler.handle(failure);
+            List<Future<?>> tasks = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                tasks.add(pool.submit(() -> {
+                    start.await(10, TimeUnit.SECONDS);
+                    for (int j = 0; j < 25; j++) {
+                        action.run();
+                    }
+                    return null;
+                }));
             }
-            assertEquals(4, queue.size());
-            queue.get(0).run();
-            handler.close();
-            queue.forEach(Runnable::run);
-            handler.close();
-            assertEquals(8, attempts.size());
-            assertEquals(4, backend.list.size());
-            for (int i = 0; i < 4; i++) {
-                String source = "source=source" + i + " ";
-                for (int count = 1; count <= 2; count++) {
-                    String value = "count=" + count + " ";
-                    assertEquals(1, attempts.stream().filter(log -> log.contains(source) && log.contains(value)).count());
-                }
+            for (Future<?> task : tasks) {
+                task.get(10, TimeUnit.SECONDS);
             }
         } finally {
-            logger.detachAppender(backend);
-            backend.stop();
-            handler.close();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
         }
     }
 
     @Test
-    void shouldClaimQueuedSummariesOnceOnClose() {
-        try (var capture = new Capture(DefaultAuditFailureHandler.class)) {
-            List<Runnable> queue = new ArrayList<>();
-            var handler = new DefaultAuditFailureHandler(null, queue::add);
-            try (handler) {
-                var failure = new AuditFailure(AuditFailure.Stage.WRITE, new IllegalStateException());
-                handler.handle(failure);
-                handler.handle(failure);
-                assertEquals(1, queue.size());
+    void shouldIsolateBrokenLogBackendWithoutRetryOrRecursion() {
+        for (boolean broken : List.of(false, true)) {
+            Logger logger = (Logger) LoggerFactory.getLogger(broken
+                    ? AuditFailureFallback.class : DefaultAuditFailureHandler.class);
+            var attempts = new AtomicInteger();
+            var backend = new ListAppender<ILoggingEvent>() {
+                @Override
+                public void doAppend(ILoggingEvent event) {
+                    attempts.incrementAndGet();
+                    throw new IllegalStateException("backend offline");
+                }
+            };
+            backend.start();
+            logger.addAppender(backend);
+            try (var context = start(broken, null, true)) {
+                for (int i = 0; i < 2; i++) {
+                    assertEquals("done", context.getBean(Ordinary.class).run());
+                    var error = assertThrows(FrameworkException.class, context.getBean(Required.class)::run);
+                    assertEquals("storage unavailable", error.getCause().getMessage());
+                }
+                assertEquals(2, attempts.get());
+                assertEquals(4, context.getBean(Writer.class).calls);
+                if (!broken) {
+                    var meters = context.getBean(SimpleMeterRegistry.class);
+                    assertEquals(2, meters.get("framework.audit.failures").tag("policy", "required").counter().count());
+                    assertEquals(2, meters.get("framework.audit.failures").tag("policy", "best_effort").counter().count());
+                }
+            } finally {
+                logger.detachAppender(backend);
+                backend.stop();
             }
-            assertEquals(2, capture.count("Method audit failed"));
-            queue.forEach(Runnable::run);
-            handler.close();
-            assertEquals(2, capture.count("Method audit failed"));
         }
     }
 
@@ -394,18 +314,44 @@ class AuditDiagnosticsIT {
     }
 
     @Test
-    void shouldLogOnExecutorAndDrainRemainingCountOnShutdown() throws InterruptedException {
-        try (var capture = new Capture(DefaultAuditFailureHandler.class)) {
-            try (AnnotationConfigApplicationContext context = start(false)) {
-                Ordinary service = context.getBean(Ordinary.class);
+    void shouldCountWritesBeforeSamplingWithAndWithoutMetrics() {
+        for (boolean enabled : List.of(true, false)) {
+            try (var capture = new Capture(DefaultAuditFailureHandler.class);
+                 var context = start(false, null, enabled)) {
                 for (int i = 0; i < 20; i++) {
-                    assertEquals("done", service.run());
+                    assertEquals("done", context.getBean(Ordinary.class).run());
+                    assertThrows(FrameworkException.class, context.getBean(Required.class)::run);
                 }
-                assertTrue(capture.async.await(5, TimeUnit.SECONDS));
-                assertEquals(20, context.getBean(Writer.class).calls);
+                assertEquals(40, context.getBean(Writer.class).calls);
+                assertEquals(2, capture.count("Method audit failed"));
+                assertEquals("WARN", capture.appender.list.get(0).getLevel().toString());
+                assertTrue(capture.appender.list.get(0).getFormattedMessage().contains("outcome=DEGRADED"));
+                if (enabled) {
+                    var meters = context.getBean(SimpleMeterRegistry.class);
+                    for (String policy : List.of("best_effort", "required")) {
+                        assertEquals(20, meters.get("framework.audit.failures")
+                                .tags("policy", policy, "stage", "write").counter().count());
+                    }
+                    assertTrue(meters.find("framework.audit.blocked").meters().isEmpty());
+                }
             }
-            assertEquals(2, capture.count("Method audit failed"));
-            assertTrue(capture.appender.list.stream().anyMatch(event -> event.getFormattedMessage().contains("count=19 ")));
+        }
+    }
+
+    @Test
+    void shouldCountOnlyRequiredPreInvocationBlocks() {
+        var calls = new AtomicInteger();
+        try (var capture = new Capture(DefaultAuditFailureHandler.class);
+             var context = start(false, fields -> "[]", true)) {
+            for (int i = 0; i < 10; i++) {
+                assertThrows(FrameworkException.class, () -> context.getBean(Required.class).change(calls::incrementAndGet));
+                assertEquals("done", context.getBean(Ordinary.class).run());
+            }
+            assertEquals(0, calls.get());
+            var meters = context.getBean(SimpleMeterRegistry.class);
+            assertEquals(10, meters.get("framework.audit.blocked").tag("stage", "before_invoke").counter().count());
+            assertEquals(1, capture.appender.list.stream()
+                    .filter(event -> event.getFormattedMessage().contains("outcome=BLOCKED")).count());
         }
     }
 
@@ -414,11 +360,18 @@ class AuditDiagnosticsIT {
     }
 
     private AnnotationConfigApplicationContext start(boolean broken, AuditSnapshotter custom) {
+        return start(broken, custom, false);
+    }
+
+    private AnnotationConfigApplicationContext start(boolean broken, AuditSnapshotter custom, boolean metrics) {
         var context = new AnnotationConfigApplicationContext();
         context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test", Map.of(ENABLED, "TRUE")));
         context.registerBean(Clock.class, Clock::systemUTC);
         context.registerBean(ObjectMapper.class, () -> new ObjectMapper());
         context.registerBean(AuditPrincipalResolver.class, () -> (method, type, args) -> "alice");
+        if (metrics) {
+            context.registerBean(SimpleMeterRegistry.class, () -> new SimpleMeterRegistry());
+        }
         if (custom != null) {
             context.registerBean(AuditSnapshotter.class, () -> custom);
         }
@@ -483,16 +436,7 @@ class AuditDiagnosticsIT {
 
     static class Capture implements AutoCloseable {
         private final Logger logger;
-        private final CountDownLatch async = new CountDownLatch(1);
-        private final ListAppender<ILoggingEvent> appender = new ListAppender<>() {
-            @Override
-            protected void append(ILoggingEvent event) {
-                super.append(event);
-                if (event.getThreadName().startsWith("audit-failure-")) {
-                    async.countDown();
-                }
-            }
-        };
+        private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
 
         Capture(Class<?> type) {
             this(type.getName());

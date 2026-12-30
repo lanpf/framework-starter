@@ -110,7 +110,7 @@ Redisson 看门狗与租期冲突使用 `FrameworkException.configurationInvalid
 
 ## Actuator 方法审计
 
-本节定义 `framework-starter-audit` 与 `framework-starter-audit-actuator` 的实现。基础模块提供注解、终态记录和写入契约。核心 starter 编译注解、拦截调用并组装单条记录；Actuator 适配模块只提供默认仓库写入器。核心按职责分包：`definition` 启动扫描与运行期延迟编译，`resolver` 动作与主体解析 SPI，`invocation` 调用期拦截与 JSON 快照，`failure` 失败处理器；`framework-starter-audit-actuator` 包含 `recorder` Actuator 写入适配与自动配置。[基础审计契约](../../framework/docs/SCOPE.md#framework-audit) · [Starter 职责](SCOPE.md#framework-starter-audit)
+本节定义 `framework-starter-audit` 与 `framework-starter-audit-actuator` 的实现。基础模块提供注解、终态记录和写入契约。核心 starter 编译注解、拦截调用并组装单条记录；Actuator 适配模块只提供默认仓库写入器。核心按职责分包：`definition` 启动扫描、定义编译与只读查询，`resolver` 动作与主体解析 SPI，`invocation` 调用期拦截与 JSON 快照，`failure` 失败处理器；`framework-starter-audit-actuator` 包含 `recorder` Actuator 写入适配与自动配置。[基础审计契约](../../framework/docs/SCOPE.md#framework-audit) · [Starter 职责](SCOPE.md#framework-starter-audit)
 
 ```mermaid
 flowchart LR
@@ -131,8 +131,8 @@ Starter 扫描审计方法，校验代理入口和受支持的同步返回形态
 
 ```java
 record AuditDefinition(
+        String methodSignature,
         AuditPolicy policy,
-        String source,
         Expression resourceType,
         Expression action,
         Expression correlationId,
@@ -142,6 +142,8 @@ record AuditDefinition(
         Map<String, Expression> onReturnFailure
 ) {}
 ```
+
+首个字段 `methodSignature` 在启动期生成，格式为 `完整声明类名#方法名(参数类型)`，例如 `com.example.OrderService#cancel(java.lang.Long,int[])`。声明类使用 Java 二进制名，嵌套类保留 `$`。参数按声明顺序列出擦除后的完整类型名，逗号分隔，不含空格。无参方法保留 `()`，可变参数按数组表示。省略修饰符、返回类型、泛型实参、参数名和异常声明。未覆写的继承方法沿用声明类签名，注册表仍按目标类型和具体方法分别索引。
 
 `resourceType`、`action` 编译后必有表达式。`correlationId`、`returnFailureWhen` 可为空。构造时将三个字段映射复制为保留声明顺序的只读映射，空映射表示没有选取字段。
 
@@ -155,7 +157,7 @@ record AuditDefinition(
 | `onReturnSuccess` | 校验并编译字段映射。 | 正常返回且判为成功时，以原始返回值为根取值。 |
 | `onReturnFailure` | 显式的字段映射整体生效。留空时采用匹配的 `AuditReturnFailureProfile` 默认字段。 | 正常返回且判为失败时，以原始返回值为根取值。 |
 
-HTTP 自动配置提供 `HttpAuditActionResolver`，从 Controller 方法级 HTTP 映射的 `name` 取得动作，例如 `@PostMapping(name = "gateway.draft.publish")`。应用可注册自己的 `AuditActionResolver`。`AuditActionResolver` 与 `AuditPrincipalResolver` 共用基类 `AuditResolver`，统一返回 `String`，`null` 或空白表示无法解析：三参 `resolve(method, targetType, arguments)` 在调用期使用，二参 `resolve(method, targetType)` 为默认方法，编译定义时以 `null` 实参委托三参。扫描时动作解析失败会拒绝启动。调用时主体解析返回空白或延迟编译时动作解析失败，均按准备故障处理。
+HTTP 自动配置提供 `HttpAuditActionResolver`，从 Controller 方法级 HTTP 映射的 `name` 取得动作，例如 `@PostMapping(name = "gateway.draft.publish")`。应用可注册自己的 `AuditActionResolver`。`AuditActionResolver` 与 `AuditPrincipalResolver` 共用基类 `AuditResolver`，统一返回 `String`，`null` 或空白表示无法解析：三参 `resolve(method, targetType, arguments)` 在调用期使用，二参 `resolve(method, targetType)` 为默认方法，编译定义时以 `null` 实参委托三参。扫描时动作解析失败会拒绝启动。调用时主体解析返回空白按准备故障处理。
 
 声明引用具名参数时，Starter 通过 `ParameterNameDiscoverer.getParameterNames(method)` 检查方法参数名是否可用，并校验所引用的名称。Java 方法使用 `-parameters` 保留参数名。各表达式由 Spring 在定义编译时解析，执行时使用只读的 SpEL 求值上下文。
 
@@ -197,24 +199,18 @@ public Result<Publication> publish(PublishCommand cmd) {
 
 `AuditProxyRegistrar` 与事务基础设施共用 Spring 自动代理创建器。Advisor 在创建代理时匹配注解，`AuditInterceptor` 在调用时按目标类和具体方法查询已发布的索引。每次调用独立创建只读 SpEL 上下文，入参和返回值不会缓存到方法定义中。
 
-### 延迟编译与并发注册
+### 审计定义的发布与读取
 
-当 `@Lazy` 工厂方法或 `FactoryBean` 只能预测接口时，拦截器优先采用具体实现的合并注解。[`AuditDefinitionRegistry`](../framework-starter-audit/src/main/java/com/cloud/framework/starter/audit/definition/AuditDefinitionRegistry.java) 将工厂、按目标类型和具体方法建立的两级并发索引、正在编译的方法放在同一个注册版本中。注册时先复制两级索引，再用一次 `volatile` 赋值发布。复制失败保留原版本。并发注册以最后一次发布为准。已经开始的解析允许返回原版本的结果，也只会写入原版本。仅传入索引的公开 `register` 不继承旧工厂。
+[扫描器](../framework-starter-audit/src/main/java/com/cloud/framework/starter/audit/definition/AuditDefinitionScanner.java)在常规单例初始化后按具体目标类型去重，统一完成声明校验、动作解析、表达式编译和返回规则匹配。已实例化的代理使用实际目标类型，未创建的 Bean 使用 Spring 可预测的类型信息。扫描不主动实例化懒加载目标或工厂产品。
 
-`get` 只查询已经发布的定义，未命中立即返回空。拦截器随后调用 `resolve`。同一版本中的执行权按目标类型与具体方法区分，接口方法与实现方法映射到同一具体方法，共用父类方法的不同目标类型分别处理。
+- `@Lazy` 工厂方法声明具体返回类型、`FactoryBean` 提供具体产品类型时，可以在启动时编译定义。实现类可继承接口声明，也可显式覆盖策略和动作。
+- 已发现审计方法但只有接口或抽象类型时，启用审计的应用启动失败，诊断包含 Bean 名和目标类型。接口没有审计声明时，扫描器无法预知隐藏在实现类上的注解。此类接入应改为公开具体类型，不支持运行期新增声明。
 
-1. 首次未命中时通过 `putIfAbsent` 登记本轮的 `CompletableFuture<AuditDefinition>`。获得执行权后复查定义，避免与刚完成的编译重复。
-2. 在并发映射的原子更新回调之外调用工厂，包括动作解析、返回规则匹配及表达式编译。成功后只写入对应方法。即使重载方法哈希相同，编译也可以并行。
-3. 编译结束后按键和任务身份移除本轮登记，再将成功定义或故障交给持有本轮 Future 的调用。等待者只读取本轮结果，不重新争抢编译权。失败不写入索引。移除登记后到达的调用可以立即重试，即使上一轮等待者尚未返回，两轮结果也相互隔离。
-4. 失败时显式包装一层 `CompletionException`，等待者只解开这一层，保留原始运行时异常或 `Error` 实例，包括解析器本身抛出的 `CompletionException`。自定义诊断处理器应将共享的异常视为只读。每个请求仍独立处理准备故障。尽力审计继续执行业务，强制审计逐次报告并阻断，原始 `Error` 按原语义传播。
+[注册表](../framework-starter-audit/src/main/java/com/cloud/framework/starter/audit/definition/AuditDefinitionRegistry.java)在扫描成功后一次性发布按目标类型和具体方法组织的两级只读映射。两级均复制成功后才写入 `volatile` 字段。发布前查询返回空，发布后即使映射为空也拒绝再次注册。只有启动注册方法同步，运行期查询不加锁。注册表不持有定义工厂，调用期间不编译、不重试、不改写定义。
 
-共享范围以获取同一编译任务为准。快速连续失败仍可能触发多轮编译，没有失败缓存或重试冷却期。运行中替换注册版本时，旧版本失败不会删除新版本的任务或覆盖新定义。
+拦截器仅在缺少定义时读取具体方法的合并注解以确定故障策略，不回退使用接口上预编译的定义。每次缺失均报告 `BEFORE_INVOKE`。`BEST_EFFORT` 允许业务执行一次，`REQUIRED` 或策略无法确定时抛出 `100540`，业务不执行。关闭审计时没有拦截器，启动扫描无法发现的实现声明不受运行期保护。
 
-同步审计的同键首次调用可能等待编译完成，没有独立等待超时。解析器和规则应快速、线程安全且不依赖审计调用完成。当前线程已在本注册表内编译时，如果嵌套解析需要等待其他编译，将抛出 `FrameworkException`，避免自等和交叉等待。最外层在退出时清除线程标记。不同版本间不等待。启动能发现的非法声明仍阻止启动。
-
-[注册表并发测试](../framework-starter-audit/src/test/java/com/cloud/framework/starter/audit/definition/AuditDefinitionRegistryTest.java) 覆盖同键首次编译、重载与继承方法、注册替换、同轮异常共享、后续重试和递归保护。[代理验证](../framework-starter-tests/framework-starter-audit-actuator-test/docs/AuditResolutionIT.md)覆盖两种代理和审计策略下的逐次诊断、业务执行及恢复写入。性能对比应分别测试常规 `get` 命中、直接 `resolve` 命中、同键及不同键首次解析。持续故障场景按批次并发访问同一未缓存方法，记录编译次数、吞吐和延迟分位数，并确认每个调用都收到预期故障。快速同键首次调用需要额外的协调成本，不能用不同方法并行编译的收益推断每次审计的性能。
-
-在扫描完成前进入拦截器，或延迟编译失败时，按 BEFORE_INVOKE 诊断并执行已知策略。不能识别声明时按 REQUIRED 阻止调用。应用应在启动完成后再开放入口。关闭审计时没有拦截器，无法对启动扫描看不到的具体实现提供运行期保护。详见[代理与定义解析验证](../framework-starter-tests/framework-starter-audit-actuator-test/docs/AuditResolutionIT.md)。
+[注册表测试](../framework-starter-audit/src/test/java/com/cloud/framework/starter/audit/definition/AuditDefinitionRegistryTest.java)验证一次发布和重载、继承方法的隔离。[代理与定义解析验证](../framework-starter-tests/framework-starter-audit-actuator-test/docs/AuditResolutionIT.md)覆盖 JDK、CGLIB 代理的并发只读访问、启动失败和缺失定义的策略保护。
 
 `JacksonAuditSnapshotter` 在初始化时复制应用的 `ObjectMapper`，保留应用的时间等序列化模块，关闭默认类型信息和根包装，保留已声明字段的 null 值。复用 `ObjectWriter` 一次序列化整组字段，无字段直接返回 `{}`。容器嵌套上限为 16 层（含根对象）。循环引用、超限及不可序列化的值按提取阶段报告失败。自定义 `AuditSnapshotter` 也须生成独立的 JSON 对象文本，必须保证语法合法且只有一个根对象。核心在提取点拒绝 null、空白和去除首尾空白后不以左右花括号包围的值，不重新反序列化。形如 `{bad}` 的非法内容须由实现方拒绝。
 
@@ -267,39 +263,24 @@ Actuator 写入器的 `@ConditionalOnMissingBean` 从工厂方法返回类型推
 | AFTER_INVOKE | 返回分类、出参快照及记录构造 | 保留调用结果 | 向应用报告失败 |
 | WRITE | 写入器解析或写入确认 | 保留调用结果 | 向应用报告失败 |
 
-`AuditInterceptor` 在审计失败时调用 `AuditFailureHandler`。拦截器持有独立的 `AuditFailureFallback`，由它调用处理器的 `handle`。处理器抛出运行时异常时按策略、阶段、来源、原故障和处理器异常类型聚合。首条同步输出 ERROR，随后按 60 秒窗口合并。首次故障启动独立定时器，每秒检查到期计数，无后续请求也会汇总并释放空闲分类。窗口清空后停止调度，拦截器关闭时清算剩余计数。兼容入口 `AuditFailureHandler.report` 使用单独的共享窗口，空闲后也会停止调度。兜底不重入处理器、指标或日志执行器。日志后端自身失败时终止诊断。
+`AuditInterceptor` 通过 [AuditFailureFallback](../framework-starter-audit/src/main/java/com/cloud/framework/starter/audit/failure/AuditFailureFallback.java) 逐次调用处理器的 `handle`。处理器抛出运行时异常时，按策略、阶段、来源、原异常类型及处理器异常类型独立限频，输出 `HANDLER_FAILED` ERROR。每个拦截器的兜底限频器保留 32 个分类，同一分类至少间隔 60 秒。兜底不调用指标或原处理器，后端故障终止本次诊断。
 
 强制审计将普通审计故障包装为带阶段及原因的 `FrameworkException`。审计能力使用 FRAMEWORK 前缀 100、局部码 540，见 [AuditError](../framework-starter-audit/src/main/java/com/cloud/framework/starter/audit/failure/AuditError.java)。按 `AuditError.REQUIRED_AUDIT_FAILED.errorCode()` 识别直接或附加的技术异常，不解析消息。业务已抛异常时保留原异常对象，通过 `getSuppressed()` 读取附加故障。若原异常与审计失败是同一实例，诊断仍接收原始故障，附加的 `100540` 保留阶段且 cause 为空，避免异常链形成环。原异常禁用抑制时仍会调用诊断处理器。诊断不能代替提交决策。应用若允许特定业务异常提交，必须验证同时写入失败时仍能阻止提交。无法可靠获得附加异常时，应在相关异常路径统一回滚或使用独立的一致性保障。正常返回 `Result.failure()` 只决定审计终态，是否提交由应用决定。审计组件的 `Error` 不降级。
 
 应用必须在真实调用入口确认原子性保障并处理失败，包括业务层捕获异常及操作结果不确定的路径。框架不启动事务、不调整事务顺序、不重放业务。应用可以选择同一事务资源或其他原子机制。需要对回滚操作单独留痕时，应另行提供可靠记录通道。尽力审计写入须限制阻塞时间，避免写入失败将业务事务标记为回滚。详见[真实代理和数据库示例](../framework-starter-tests/framework-starter-audit-actuator-test/docs/AuditAtomicityIT.md)。
 
-#### 审计故障窗口的并发与容量
+#### 审计诊断限频与指标
 
-默认处理器按策略、阶段、来源和错误分类聚合。准备或构造失败用实际方法签名，写入失败用写入器类型，错误分类用框架错误码或异常类型。保留 32 个常规桶，超限后每个策略与阶段组合最多一个 other 桶。首条立即提交，随后按 60 秒单调时钟窗口合并次数。首次故障启动定时器，此后每秒检查到期计数，无后续请求也会汇总。刷新抛出运行时异常时继续后续刷新，另用独立窗口按异常分类汇总 ERROR，标记 FLUSH、FLUSH_FAILED、次数和窗口时长。关闭时一并清算。空闲桶到期释放。关闭时停止定时器，同步输出尚未领取的排队摘要和窗口余数。已领取任务由执行器完成。尽力降级记 WARN，强制阻断或故障报告记 ERROR，日志不推断业务是否已回滚。
+[默认处理器](../framework-starter-audit/src/main/java/com/cloud/framework/starter/audit/failure/DefaultAuditFailureHandler.java)在限频前通过 Micrometer 逐次计量。标签只使用枚举的小写值。每项计数独立隔离运行时异常。未注册 `MeterRegistry` 时跳过计数，仍执行诊断。
 
-`auditFailureTaskExecutor` 默认单线程、队列 1024。通过 `@Bean(defaultCandidate = false)` 和按名称限定的 `@Qualifier` 隔离诊断执行器，保留 Boot 默认应用线程池以及无指定执行器的 `@Async` 选择行为。同名执行器可替换默认实现，自定义处理器使默认处理器及其执行器一并退让。详见[自动装配验证](../framework-starter-tests/framework-starter-audit-actuator-test/docs/AuditAutoConfigurationIT.md)。
+| 指标 | 标签 | 计数条件 |
+| --- | --- | --- |
+| `framework.audit.failures` | `policy`、`stage` | 每次审计故障，包括被限频或容量抑制的故障 |
+| `framework.audit.blocked` | `stage=before_invoke` | 强制策略在调用前阻止业务执行 |
 
-[AuditFailureWindow](../framework-starter-audit/src/main/java/com/cloud/framework/starter/audit/failure/AuditFailureWindow.java) 由默认处理器、处理器异常兜底和刷新异常兜底各自持有。它支持到期提取、拒绝归还及关闭清算，不能直接用仅在记录时轮换的 `IntervalCounter` 替代。
+每个处理器实例分别为 `BEST_EFFORT` 与 `REQUIRED` 持有一个[本地最小间隔限频器](../../framework/docs/TECH.md#本地限频)。策略内按阶段、来源和错误分类区分，框架异常使用错误码，其他异常使用类全名。准备和终态构造阶段使用方法签名，写入阶段使用写入器类型名。每种策略最多 32 个活跃分类，满额时抑制新分类。首次放行后同一分类至少间隔 60 秒，重复拒绝不延长间隔。过期名额按需复用。
 
-- 容量按实例管理。新增常规分类在 `ConcurrentHashMap.compute` 内复查同键状态，用 `Semaphore.tryAcquire()` 非阻塞预留名额。满额时退出本键更新，再访问同一策略与阶段的 `other` 桶。普通审计的两种策略与三个阶段最多对应六个溢出桶。刷新异常使用独立窗口，溢出时也保持刷新分类。归还溢出摘要不会占用常规名额。
-- `slots` 控制常规名额，`published` 仅用于判断能否直接向溢出桶累加。新增常规桶在同键更新返回后才增加发布计数。回收时先减少发布计数，再归还名额。最后一个名额仍在登记时，未命中的请求必须复查原键。
-- 未命中原键时，先查对应的 `other` 桶，再确认 32 个常规名额已发布且原键仍不存在。未到期、未封存且累加成功时，默认处理器与降级处理器都无需取得生命周期锁。其余情况回到锁内复查。常规名额恢复后重新按原键登记，原有汇总不拆分。仅复用策略与阶段组合及刷新故障的固定溢出键，不缓存超限来源。
-- 活跃分类先用单槽原子累加。并发创建或单槽竞争时，在同键更新内封存旧槽并将余数移入同起点的 16 槽计数数组。按线程 ID 低位选择槽位，相邻槽相距 128 字节，扩展后每桶约 2 KiB 数组数据。下个窗口重新从单槽开始。按键更新仍可能受到哈希碰撞影响，持续竞争时 CAS 可能重试。
-- 请求与定时刷新在同键更新内复查到期条件。先轮换的一方逐槽交换为封存标记并领取次数，迟到的写入重查当前桶。请求触发时包含本次故障。刷新只提取已有计数，空闲桶到期后删除，遍历结束再归还已删除的常规槽位。回收完成前的新分类可能暂时进入溢出桶。
-- 拒绝归还只累加次数，不触发输出。原桶已回收时按当前容量重新归类并从归还时刻起算。计数器按正整数累加，槽内和汇总时都在 `Long.MAX_VALUE` 饱和。时长使用单调时钟差值，不依赖系统日期。
-- 窗口本身不调度任务、不输出日志、不调用指标后端。定时遍历按键处理，不提供全局时间点快照。两个处理器对未到期分类直接尝试原子累加，成功时无需取得生命周期锁。关闭时先停止接收，再封存各槽。封存前成功的累加计入本次清算，封存后失败的写入在锁内复查关闭状态，不能重建已关闭的桶。
-
-[窗口测试](../framework-starter-audit/src/test/java/com/cloud/framework/starter/audit/failure/AuditFailureWindowTest.java) 覆盖最后一个槽位竞争、多轮回收、策略与阶段隔离、单调时钟回绕、请求与定时刷新同时到期、批量归还及并发计数守恒。[诊断集成测试](../framework-starter-tests/framework-starter-audit-actuator-test/docs/AuditDiagnosticsIT.md) 验证执行器拒绝、关闭清算及日志后端异常隔离。
-
-#### 诊断任务归属与定时器生命周期
-
-[默认处理器](../framework-starter-audit/src/main/java/com/cloud/framework/starter/audit/failure/DefaultAuditFailureHandler.java)在待领取任务集合的短临界区内处理首次记录、竞争后的复查和窗口轮换。定时刷新先登记整批摘要，再逐一提交。工作线程、拒绝处理和关闭流程通过移除同一任务竞争归属，只有领取成功的一方能输出或归还次数。即使执行器同步运行后抛错、延迟拒绝或重复调用任务，也不会再次归还或打印。关闭不等待阻塞中的提交或已领取的输出。执行器调用、日志、指标和调度器启停都在临界区外，调用方仍可能被自定义执行器阻塞。
-
-默认处理器用原子标记协调首次调度，启动失败按刷新故障报告，后续记录可重试。启动成功后定时器保留到关闭。[降级处理器](../framework-starter-audit/src/main/java/com/cloud/framework/starter/audit/failure/AuditFailureFallback.java)用窗口锁协调启动资格、定时器归属和清算。在锁外创建并调度，重新持锁确认窗口仍活跃且未关闭后才登记，未登记的定时器立即停用。最后一个空闲桶回收时解除登记，迟到的旧回调不能操作新窗口。启动失败时仍可由请求或关闭触发汇总，下次记录重试。单次刷新异常不会终止后续轮次。已提取的降级摘要由提取线程同步输出，关闭只清算剩余计数。
-
-默认处理器的异步任务和关闭清算使用同一输出逻辑。与降级处理器一样，每条摘要单独捕获日志后端的 `RuntimeException`，不向同一诊断通道再次报告，不归还已领取的次数，也不计作执行器拒绝。关闭主定时器失败时仍尝试关闭降级处理器，两个处理器均在定时器关闭后尝试输出已提取的摘要。资源关闭异常在清算后向调用方传播。该隔离仅作用于诊断日志，不改变审计写入确认和强制审计故障传播。
-
-默认处理器只提交不可变摘要，不保留异常引用。处理器最多跟踪 1024 个未领取任务，达到上限或执行器拒绝提交时将次数归还窗口，等待下次汇总。可选 `MeterRegistry` 逐次统计 `framework.audit.failures`，标签为 `policy`（best_effort、required）和 `stage`（before_invoke、after_invoke、write）。强制准备失败另计 `framework.audit.blocked`。指标 `framework.audit.failures.dropped` 统计因满额或拒绝而实际归还的摘要任务数。自定义处理器负责等效诊断，任何日志限频都不跳过逐次审计写入。
+尽力降级输出 WARN（`DEGRADED`），强制调用前阻断和调用后故障分别输出 ERROR（`BLOCKED` 和 `REPORTED`）。调用线程直接调用 SLF4J，不附带异常原文或载荷。日志后端抛出运行时异常时不重试、不退还许可、不递归报告。失败规模由指标系统统计，不定时汇总或关闭补发。应用须评估日志后端同步阻塞、异步队列满载和丢弃策略。见[诊断集成测试](../framework-starter-tests/framework-starter-audit-actuator-test/docs/AuditDiagnosticsIT.md)。
 
 #### 审计并发性能复验
 
@@ -312,17 +293,44 @@ cd framework-starter-audit
 java -Xms384m -Xmx384m -cp "target/test-classes:target/classes:$(cat target/probe.cp)" com.cloud.framework.starter.audit.failure.AuditBenchmark > target/audit.csv
 ```
 
-固定审计策略和阶段，预填 1、32、256 个来源，分别覆盖单键、常规分类满额和超限聚合。默认处理器同步执行已领取的任务，冻结时间，按首条提交数与最终窗口余数核对总量。降级路径注入持续失败的诊断处理器，通过接收端核对首次输出和关闭清算。拒绝场景每 128 次申请推进一分钟，拒绝全部提交，验证次数全部归还。[编译失败场景](../framework-starter-audit/src/test/java/com/cloud/framework/starter/audit/definition/CompilationProbe.java)检查同一方法持续失败时原异常传播与后续重试。真实日志次数、拒绝先于关闭和关闭先于拒绝的归属由 [AuditDiagnosticsIT](../framework-starter-tests/framework-starter-audit-actuator-test/docs/AuditDiagnosticsIT.md) 单独检查。
+固定强制审计写入阶段，预填 1、32、256 个来源，覆盖单键、容量满额和超限路径。默认处理器使用 `SimpleMeterRegistry`，逐轮核对失败指标包含全部预填及测量调用。兜底场景持续注入处理器异常。真实日志次数由集成测试单独检查。
 
-各场景用 1、8、32 个线程，预热两轮、记录五轮，每轮 65,536 次，按线程每 127 次采样一次。先验证退出码为零且有 120 行数据。固定机器、JDK、堆大小和日志配置，分别比较五轮吞吐（百万次/秒）、P50 和 P99（纳秒）、工作线程分配量（字节/次，不可用为 -1）的中位数。`observed` 分别为默认和拒绝路径的执行器提交次数、降级路径清算后的输出总次数（均含预填）或实际编译次数。计时不含预填和关闭清算，不测量生产日志 I/O。测试类路径未绑定日志实现时 SLF4J 会提示使用 NOP。普通回归不设置吞吐门槛。
+每种场景用 1、8、32 个线程，预热两轮、记录五轮，每轮 65,536 次。检查退出码为零且有 90 行数据。`observed` 是测量期间完成的调用次数。固定机器、JDK、堆大小和日志配置，比较五轮吞吐、P50、P99 和工作线程分配量的中位数。测试类路径默认使用 SLF4J NOP，不测生产日志 I/O，不设置吞吐门槛。
+
+##### C2 本地性能对比
+
+对照组使用 AF02 前保存的聚合实现，执行器单线程、队列容量 1024，测量后关闭。实验组使用 C2。双方共用上述驱动、Micrometer 简单注册表和 SLF4J NOP，旧驱动只适配构造和资源关闭。JDK 17.0.15，固定堆 384 MiB。按旧新、新旧、新旧交错运行，每版三个独立 JVM，每个场景取 15 轮中位数。各列均为旧版 → C2，分配量只统计工作线程。
+
+| 路径 | 来源数 | 线程 | 百万次/秒 | P50 纳秒 | P99 纳秒 | 字节/次 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 默认 | 1 | 1 | 7.04 → 8.857 | 125 → 84 | 1250 → 334 | 360 → 304 |
+| 默认 | 1 | 8 | 13.799 → 15.232 | 791 → 792 | 1917 → 1708 | 328.08 → 272.05 |
+| 默认 | 1 | 32 | 13.417 → 14.644 | 916 → 792 | 2250 → 2167 | 328.13 → 272.1 |
+| 默认 | 32 | 1 | 6.746 → 11.067 | 125 → 84 | 1208 → 250 | 360 → 304 |
+| 默认 | 32 | 8 | 13.666 → 15.169 | 792 → 792 | 1875 → 1833 | 328.05 → 272.05 |
+| 默认 | 32 | 32 | 13.604 → 14.924 | 834 → 791 | 2333 → 2250 | 328.11 → 272.1 |
+| 默认 | 256 | 1 | 6.472 → 10.699 | 125 → 84 | 1125 → 584 | 360 → 304 |
+| 默认 | 256 | 8 | 13.56 → 15.398 | 833 → 792 | 1791 → 1750 | 328.09 → 272.05 |
+| 默认 | 256 | 32 | 13.24 → 14.708 | 875 → 834 | 2083 → 2208 | 328.13 → 272.1 |
+| 兜底 | 1 | 1 | 26.528 → 35.394 | 42 → 42 | 167 → 167 | 32 → 32 |
+| 兜底 | 1 | 8 | 16.992 → 17.033 | 792 → 791 | 1833 → 1667 | 32.04 → 32 |
+| 兜底 | 1 | 32 | 15.058 → 15.713 | 834 → 791 | 2375 → 1958 | 32.05 → 32.02 |
+| 兜底 | 32 | 1 | 28.849 → 39.153 | 42 → 42 | 167 → 125 | 32 → 32 |
+| 兜底 | 32 | 8 | 16.837 → 17.601 | 792 → 791 | 1750 → 1417 | 32 → 32 |
+| 兜底 | 32 | 32 | 15.282 → 15.87 | 792 → 792 | 2125 → 2083 | 32.02 → 32.02 |
+| 兜底 | 256 | 1 | 22.032 → 38.615 | 42 → 42 | 167 → 125 | 32 → 32 |
+| 兜底 | 256 | 8 | 15.906 → 17.906 | 792 → 750 | 1875 → 1334 | 32.04 → 32 |
+| 兜底 | 256 | 32 | 14.136 → 15.772 | 917 → 834 | 2333 → 2000 | 32.05 → 32.02 |
+
+预填后的重复调用主要测量指标、分类和限频开销。默认路径的吞吐中位数提高 9.1%～65.3%，工作线程每次少分配约 56 字节。32 线程、256 个来源时，默认路径 P99 从 2,083 增至 2,208 纳秒，约增加 6%。兜底单来源、8 线程吞吐变化仅 0.2%，视为基本持平。数据不代表首次放行成本或实际日志后端延迟，不能据此推断业务线程不会阻塞。
 
 #### Web 异常日志采样
 
-两个 Web 模块直接依赖 `framework-ratelimiter`。每个默认处理器持有两个[本地最小间隔限频器](../../framework/docs/TECH.md#本地限频)。技术异常（包括强制审计技术故障）使用 WARN，服务端校验异常和未知异常使用 ERROR。两者分别以不可变的 `FailureKey` 组合响应错误码和异常类全名。未知异常的日志键复用从 `FrameworkError.INTERNAL_ERROR` 取得的固定错误码 `100000`，同类型的不同消息和原因链共享间隔。每级最多 64 个有效组合，每实例合计最多 128 个。首次放行后至少间隔 60 秒，拒绝不延长间隔，满额时跳过该级别的新组合。日志条数不能用于统计请求失败总量。
+`framework-starter-web` 直接依赖 `framework-ratelimiter`。每个默认处理器持有两个[本地最小间隔限频器](../../framework/docs/TECH.md#本地限频)。技术异常（包括强制审计技术故障）使用 WARN，服务端校验异常和未知异常使用 ERROR。两者分别以不可变的 `FailureKey` 组合响应错误码和异常类全名。未知异常的日志键复用从 `FrameworkError.INTERNAL_ERROR` 取得的固定错误码 `100000`，同类型的不同消息和原因链共享间隔。每级最多 64 个有效组合，每实例合计最多 128 个。首次放行后至少间隔 60 秒，拒绝不延长间隔，满额时跳过该级别的新组合。日志条数不能用于统计请求失败总量。
 
 两级均使用 [framework 的小容量快照路径](../../framework/docs/TECH.md#并发放行与容量回收)。到期后并发申请通过 CAS 一次提交清理和放行，发生竞争时重新判断。只在取得许可后调用日志后端，仅捕获该次 WARN 或 ERROR 调用抛出的 `RuntimeException`。失败不重试、不退还许可、不递归记录，因此窗口内可能没有成功输出。限频判断和响应转换不在捕获范围内，`Error` 继续传播。HTTP 500 仍逐次返回对应的标准错误码、消息和空数据。
 
-MVC 和 WebFlux 可以独立引入，两个模块分别保留采样间隔、容量和键类型，避免引入另一套 Web 技术栈，也避免让通用限频模块承担 Controller 日志策略。两侧的默认值作为一份公开契约维护，变更时须同时核对两个处理器和共用的行为测试。放行时可能复制最多 64 项的快照，CAS 竞争会增加重试和分配。扩大容量前需重新评估执行线程和限频路径。限频器只决定是否尝试输出 WARN 或 ERROR，WebFlux 的日志调用仍在当前线程执行。部署时应检查日志后端的非阻塞配置和满载策略，避免在事件循环等待队列空间或同步写入文件、网络。
+`AbstractWebExceptionHandler` 统一维护异常分类、采样间隔、容量和键类型。每个具体处理器实例独立持有 WARN 与 ERROR 限频器，日志类别沿用具体处理器类。放行时可能复制最多 64 项的快照，CAS 竞争会增加重试和分配。扩大容量前需重新评估执行线程和限频路径。限频器只决定是否尝试输出 WARN 或 ERROR，WebFlux 的日志调用仍在当前线程执行。部署时应检查日志后端的非阻塞配置和满载策略，避免在事件循环等待队列空间或同步写入文件、网络。
 
 详见[日志采样并发与容量验证](../framework-starter-tests/framework-starter-logging-test/docs/StarterLoggingIT.md)和[审计诊断集成验证](../framework-starter-tests/framework-starter-audit-actuator-test/docs/AuditDiagnosticsIT.md)。
 
@@ -343,7 +351,7 @@ MVC 和 WebFlux 可以独立引入，两个模块分别保留采样间隔、容�
                 @Audit.Field(name = "snapshotVersion", value = "data.snapshotVersion")})
 ```
 
-3. 自定义 `AuditRecord` 改为实现策略、关联标识及两份快照的 getter，旧载荷 getter 已删除。`AuditDefinition` 构造参数包含策略和来源，`AuditFailure` 增加同名组件，仍保留双参数构造器。已移除 `AuditValueHasher`。依赖旧公共结构的扩展须同步更新并重新编译。默认尽力审计在主体解析失败时仍执行业务，认证和授权须独立完成。
+3. 自定义 `AuditRecord` 改为实现策略、关联标识及两份快照的 getter，旧载荷 getter 已删除。`AuditDefinition` 构造参数包含方法签名和策略，`AuditFailure` 使用策略、阶段、来源和原因四个参数。已移除 `AuditValueHasher`。依赖旧公共结构的扩展须同步更新并重新编译。默认尽力审计在主体解析失败时仍执行业务，认证和授权须独立完成。
 4. 方法审计写入器使用 `AuditRecorder<AuditRecord>`。原先接收 Actuator `AuditEvent` 的安全及快照审计通道应保留独立适配器或直接使用 `AuditEventRepository`，不要强制转型或让两个写入方重复记录。响应式入口仍应在响应完成边界处理。
 5. 新旧注解无法通过替换 JAR 自动迁移。切换前在消费工程验证编译、认证主体、成功与失败返回、异常、主库未确认及回滚。回退时同时回退契约和消费方。starter 测试只验证迁移后的代表性声明。
 
@@ -570,6 +578,14 @@ Header 参数允许 null，按空 Map 处理；值仍按原协议透传，允许
 - 错误码基础、异常与 Require 引用 `framework-kernel`；请求模型引用 `framework-core.request`，响应信封引用 `framework-core.response`，HTTP Header 与 Web 入站错误引用 `framework-core.http`。
 
 
+## Web 条件装配
+
+[自动配置清单](../framework-starter-web/src/main/resources/META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports)包含三个 Servlet 配置和两个 Reactive 配置。每项先检查栈所需类和应用类型。公共层只使用两栈共用的 API，协议专用类型留在 `web.mvc` 和 `web.flux` 包内。应用无需为未选用的栈补依赖。仅 MVC 支持 `framework.webmvc.cors.enabled`，默认开启。
+
+两栈共用 `AppRequestFactory` 的四种无请求体类型和 `AppRequestHeaderBinder` 的覆盖规则。MVC 通过参数解析器与请求体通知绑定，WebFlux 通过参数解析器与消息读取器绑定。受保护 Header 缺失时也要清除客户端写入的值，再由框架执行入口校验。
+
+[独立消费探针](../framework-starter-tests/src/it/web/WebProbe.java)通过 Spring Boot 自动发现配置，在独立 JVM 验证纯 MVC、纯 WebFlux、双栈 Servlet、双栈 Reactive、双栈非 Web 及移除 Spring Web 的非 Web 应用。探针检查实际类路径、参数解析器、异常处理器、请求体适配器和 CORS 的装配边界。
+
 ## WebFlux 请求绑定
 
 - `AppRequestWebFluxAutoConfiguration` 在 RequestMappingHandlerAdapter 初始化前装饰其现有 HttpMessageReader；保留消息读取器的媒体类型、服务端提示和解码行为，在解码后绑定 Header，再由 Spring 标准 `@RequestBody` 解析器执行校验。不替换默认参数解析链，不增加请求体注解；普通对象、Mono/Flux 元素均使用同一流程。
@@ -581,11 +597,11 @@ Header 参数允许 null，按空 Map 处理；值仍按原协议透传，允许
 ## Web Controller 适配
 
 - MVC 的 `AppRequestBodyAdvice` 处理请求体，`AppRequestArgumentResolver` 处理无请求体上下文参数，两者复用 `AppRequestHeaderBinder`。
-- `WebMvcExceptionHandler` 与 `WebFluxExceptionHandler` 的 `failure`、`validationFailure`、`methodValidationFailure`、`httpFailure` 统一返回 `ResponseEntity<Result<Void>>`；对外状态与错误语义见 [WebMVC](SCOPE.md#framework-starter-webmvc) 和 [WebFlux](SCOPE.md#framework-starter-webflux)。
+- `WebMvcExceptionHandler` 与 `WebFluxExceptionHandler` 的 `failure`、`validationFailure`、`methodValidationFailure`、`httpFailure` 统一返回 `ResponseEntity<Result<Void>>`；对外状态与错误语义见 [WebMVC](SCOPE.md#spring-mvc) 和 [WebFlux](SCOPE.md#spring-webflux)。
 
 ### Web 校验异常分类
 
-[WebMVC 处理器](../framework-starter-webmvc/src/main/java/com/cloud/framework/starter/webmvc/error/WebMvcExceptionHandler.java)和 [WebFlux 处理器](../framework-starter-webflux/src/main/java/com/cloud/framework/starter/webflux/error/WebFluxExceptionHandler.java)依据违规发生的调用位置分类。两个技术栈独立装配。
+[WebMVC 处理器](../framework-starter-web/src/main/java/com/cloud/framework/starter/web/mvc/error/WebMvcExceptionHandler.java)和 [WebFlux 处理器](../framework-starter-web/src/main/java/com/cloud/framework/starter/web/flux/error/WebFluxExceptionHandler.java)依据违规发生的调用位置分类。两个技术栈独立装配。
 
 | 违规来源 | HTTP | 公开错误码 |
 | --- | --- | --- |
@@ -600,7 +616,7 @@ Header 参数允许 null，按空 Map 处理；值仍按原协议透传，允许
 
 异常处理器只转换已经触发的校验异常。MVC 使用内建 Controller 方法校验。当前 Spring WebFlux 6.2.19 的实际请求测试中，单独在 Controller 方法上声明 `@NotNull` 未触发返回值校验。需要校验同步返回值时，应确保调用经过有效的方法校验代理。响应式流内元素须由应用在适当边界校验。
 
-回归用例见 [MockMvc](../framework-starter-webmvc/src/test/java/com/cloud/framework/starter/webmvc/error/WebMvcExceptionHandlerTest.java)、[WebTestClient](../framework-starter-webflux/src/test/java/com/cloud/framework/starter/webflux/error/WebFluxExceptionHttpTest.java) 和[日志验证](../framework-starter-tests/framework-starter-logging-test/docs/StarterLoggingIT.md)。
+回归用例见 [MockMvc](../framework-starter-web/src/test/java/com/cloud/framework/starter/web/mvc/error/WebMvcExceptionHandlerTest.java)、[WebTestClient](../framework-starter-web/src/test/java/com/cloud/framework/starter/web/flux/error/WebFluxExceptionHttpTest.java) 和[日志验证](../framework-starter-tests/framework-starter-logging-test/docs/StarterLoggingIT.md)。
 
 ## 验证选择
 
@@ -626,9 +642,9 @@ Header 参数允许 null，按空 Map 处理；值仍按原协议透传，允许
 
 ## 跨工程错误码验收
 
-[独立消费脚本](../framework-starter-tests/verify_consumers.py)在直接依赖检查之后、启动单模块探针之前执行[错误码检查](../framework-starter-tests/check_error_codes.py)。两个工程必须使用同版本、同一隔离仓库安装的制品。检查核对两个 BOM 与已安装的生产 JAR，当前覆盖 framework 的 9 个模块和 starter 的 14 个模块。测试模块不参与扫描。
+[独立消费脚本](../framework-starter-tests/verify_consumers.py)在直接依赖检查之后、启动单模块探针之前执行[错误码检查](../framework-starter-tests/check_error_codes.py)。两个工程必须使用同版本、同一隔离仓库安装的制品。检查核对两个 BOM 与已安装的生产 JAR，当前覆盖 framework 的 9 个模块和 starter 的 13 个模块。测试模块不参与扫描。
 
-[Java 探针](../framework-starter-tests/src/it/ErrorCodeProbe.java)使用已有 Spring Core 的类读取器遍历 JAR 内的接口继承关系，发现实现框架错误接口的枚举，包含间接实现。仅读取错误枚举的常量，无需实例化业务适配器。该进程独立运行，联合类路径不会加入后续 14 个单模块消费样例。framework 无需依赖 starter。
+[Java 探针](../framework-starter-tests/src/it/ErrorCodeProbe.java)使用已有 Spring Core 的类读取器遍历 JAR 内的接口继承关系，发现实现框架错误接口的枚举，包含间接实现。仅读取错误枚举的常量，无需实例化业务适配器。该进程独立运行，联合类路径不会加入后续 13 个单模块消费样例。framework 无需依赖 starter。
 
 - 按 [跨工程错误码登记](../../framework/docs/TECH.md#跨工程错误码登记)核对模块、枚举全名、常量、六位码和完整公开消息。当前为 6 个枚举、17 个启用码。锁模块的 `100300–100319` 全段保留，锁配置错误共用 `100004`。每个枚举首项以 0 结尾，完整码唯一。缺项、未登记项或占用保留段（含领域事件存储的 `100520–100539`）均使验收失败。
 - 对每个错误构造带内部诊断和原因的 `FrameworkException`，核对异常公开消息、`Result` 和 `PageResult` 的码及消息，确保响应无业务数据和诊断文本。`getMessage()` 保留内部诊断。
@@ -649,6 +665,6 @@ python3 -B -m unittest discover -s framework-starter-tests -p 'test_verify_*.py'
 ```
 
 - [消费验证脚本](../framework-starter-tests/verify_consumers.py)核对 reactor、已安装 BOM、生产 JAR 和测试模块安装隔离。随后生成 Maven 依赖清单并调用[直接依赖检查](../framework-starter-tests/check_dependencies.py)，按解析出的类检查生产、单元和集成测试的显式 Java 导入。该静态检查不涵盖反射、字符串或全部全限定名。生产 starter 之间禁止直接依赖，第三方库由消费方提供。测试使用的 JUnit API、参数化支持、引擎及其他库按需声明 test 作用域。
-- 脚本在临时目录建立 14 个独立类路径，导入两份管理 POM，按[接入约定](SCOPE.md#使用方依赖)无版本号引入对应 starter 和所需技术栈。逐个编译、加载自动配置并运行最小调用，检查只解析当前安装的单个 starter。两个审计模块先在移除 Jackson 的独立进程中验证[默认关闭及非法开关拒绝启动](../framework-starter-tests/src/it/DisabledAuditProbe.java)，启用探针按接入文档单独声明依赖，通过 Spring Boot 自动发现配置。[核心探针](../framework-starter-tests/src/it/audit/AuditProbe.java) 在没有 Spring Web、Spring TX、Actuator 和 MeterRegistry Bean 的环境下验证默认关闭、正常写入和强制故障传播。[写入探针](../framework-starter-tests/src/it/audit-actuator/AuditProbe.java) 注入写入端口并核对内存仓库中唯一事件的结构化数据。CosId、Redis 锁及领域事件存储探针直接调用普通技术接口，分别验证空白发号器名称、空白键段和批内 null 元素均被拒绝。领域事件存储、Outbox 和 RabbitMQ 探针分别连续调用 Noop 存储、Noop 发布器和否定确认回调，验证单独引入时可加载计数器。Outbox 探针检查稳定事件类型和身份头，并检查消费类路径不含 MapStruct、`framework-core`、RabbitMQ Starter、Spring AMQP 和 RabbitMQ 客户端。[直接模式探针](../framework-starter-tests/src/it/outbox/DirectOutboxProbe.java) 在移除 Jackson、Spring TX、Spring Retry 和 Micrometer Core 的进程中调用受管发布和追加端口，另在移除 Hibernate Validator 的进程中验证启动失败。[可靠模式探针](../framework-starter-tests/src/it/outbox/ReliableOutboxProbe.java) 在没有指标后端和其他 starter 的进程中模拟事务同步，检查末项扩展属性无效时零写入、零回调，以及有效事件的信封和提交回调。退出模拟事务后，通过自定义 `PartitionedOperations` 核对快照字节、身份头、内容属性、分区键及按原令牌完成的结果。真实提交与投递由 JPA 和 RabbitMQ 集成测试覆盖。RabbitMQ 探针还启动独立 Spring 上下文，在没有指定消息转换器时通过监听方法将字符串 `42` 转为整数。WebMVC 与 WebFlux 探针分别在独立类路径上连续两次转换同一技术异常和同类型未知异常，按独立预期核对 HTTP 500、错误码 `100001` 和 `100000`、标准消息和空数据。通用自动配置探针通过静态工厂验证日期转换，JPA 探针验证约定的表名和引用标记。MyBatis-Plus 额外使用 H2 执行表名改写后的插入和查询。探针不验证真实生产方言、CosId 多节点分配及物理时钟回拨、XXL-JOB 管理端注册或外部服务迁移。
+- 脚本在临时目录建立 13 个独立消费工程，导入两份管理 POM，按[接入约定](SCOPE.md#使用方依赖)无版本号引入对应 starter 和所需技术栈。逐个编译、加载自动配置并运行最小调用，检查只解析当前安装的单个 starter。两个审计模块先在移除 Jackson 的独立进程中验证[默认关闭及非法开关拒绝启动](../framework-starter-tests/src/it/DisabledAuditProbe.java)，启用探针按接入文档单独声明依赖，通过 Spring Boot 自动发现配置。[核心探针](../framework-starter-tests/src/it/audit/AuditProbe.java) 在没有 Spring Web、Spring TX、Actuator 和 MeterRegistry Bean 的环境下验证默认关闭、正常写入、连续 20 次强制写入失败均传播且不创建诊断执行器。[写入探针](../framework-starter-tests/src/it/audit-actuator/AuditProbe.java) 注入写入端口并核对内存仓库中唯一事件的结构化数据。CosId、Redis 锁及领域事件存储探针直接调用普通技术接口，分别验证空白发号器名称、空白键段和批内 null 元素均被拒绝。领域事件存储、Outbox 和 RabbitMQ 探针分别连续调用 Noop 存储、Noop 发布器和否定确认回调，验证单独引入时可加载计数器。Outbox 探针检查稳定事件类型和身份头，并检查消费类路径不含 MapStruct、`framework-core`、RabbitMQ Starter、Spring AMQP 和 RabbitMQ 客户端。[直接模式探针](../framework-starter-tests/src/it/outbox/DirectOutboxProbe.java) 在移除 Jackson、Spring TX、Spring Retry 和 Micrometer Core 的进程中调用受管发布和追加端口，另在移除 Hibernate Validator 的进程中验证启动失败。[可靠模式探针](../framework-starter-tests/src/it/outbox/ReliableOutboxProbe.java) 在没有指标后端和其他 starter 的进程中模拟事务同步，检查末项扩展属性无效时零写入、零回调，以及有效事件的信封和提交回调。退出模拟事务后，通过自定义 `PartitionedOperations` 核对快照字节、身份头、内容属性、分区键及按原令牌完成的结果。真实提交与投递由 JPA 和 RabbitMQ 集成测试覆盖。RabbitMQ 探针还启动独立 Spring 上下文，在没有指定消息转换器时通过监听方法将字符串 `42` 转为整数。WebMVC 与 WebFlux 探针分别在独立类路径上连续两次转换同一技术异常和同类型未知异常，按独立预期核对 HTTP 500、错误码 `100001` 和 `100000`、标准消息和空数据。通用自动配置探针通过静态工厂验证日期转换，JPA 探针验证约定的表名和引用标记。MyBatis-Plus 额外使用 H2 执行表名改写后的插入和查询。探针不验证真实生产方言、CosId 多节点分配及物理时钟回拨、XXL-JOB 管理端注册或外部服务迁移。
 - [直接 Outbox 探针](../framework-starter-tests/src/it/outbox/DirectOutboxProbe.java)验证精简类路径、缺少校验提供者时启动失败，以及跨目标和末项非法时的整批拒绝。[可靠 Outbox 探针](../framework-starter-tests/src/it/outbox/ReliableOutboxProbe.java)在无 RabbitMQ 的独立类路径上，先通过注入的分区端口验证末项为 null 时整批拒绝，再使用同一目标、不同聚合 ID 的扩展事件和默认事件。核对非法及超限批次零写入、零信号，达到上限的合法批次冻结两份快照并只注册一个提交后信号。仓库返回旧令牌时验证零认领、零发送，恢复令牌透传后继续发布。手动调用发布入口，逐条核对顺序、分区键、消息头和 UTF-8 正文，最后核对整批完成。真实事务提交及 RabbitMQ 发布确认另由 [JPA 与 RabbitMQ 集成测试](../framework-starter-tests/framework-starter-outbox-jpa-rabbitmq-test/docs/ReliableEventOutboxJpaRabbitMqIT.md)覆盖。
 - 正式发布时在相同命令上追加 `--release`，即 `python3 -B framework-starter-tests/verify_consumers.py "$repo" --release`。项目、BOM 或解析的 JAR 依赖含 SNAPSHOT 时检查失败。开发快照回归不能替代正式版本验收。核对依赖树、真实环境和消费方迁移结果后再发布。

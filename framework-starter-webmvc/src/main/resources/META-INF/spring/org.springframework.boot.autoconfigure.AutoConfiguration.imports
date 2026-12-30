@@ -1,3 +1,0 @@
-com.cloud.framework.starter.webmvc.cors.WebMvcCorsAutoConfiguration
-com.cloud.framework.starter.webmvc.client.AppRequestWebMvcAutoConfiguration
-com.cloud.framework.starter.webmvc.error.WebMvcErrorAutoConfiguration

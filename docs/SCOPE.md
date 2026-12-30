@@ -25,14 +25,14 @@
 | [发号](#framework-starter-id-cosid)与[分布式锁](#framework-starter-lock-redis) | 配置生成器、节点分配、Redis 和应用命名空间，按业务执行时间选择租期 |
 | [事件存储](#framework-starter-domain-eventstore)与[可靠发布](#framework-starter-outbox) | 实现数据库映射和事务、认领与回收契约，配置扫描调度并保证消费幂等 |
 | [消息投递](#framework-starter-message-rabbitmq) | 提供中间件、必要插件和运行参数，处理消费故障 |
-| [Web 适配](#framework-starter-webmvc)与[日志](#默认日志边界) | 管理请求信任边界、日志采集、留存及访问控制 |
+| [Web 适配](#framework-starter-web)与[日志](#默认日志边界) | 管理请求信任边界、日志采集、留存及访问控制 |
 | [方法审计](#framework-starter-audit)与 [Actuator 写入](#framework-starter-audit-actuator) | 提供可信操作者与受控仓库，审核字段选择，通过 Spring 代理调用同步方法 |
 
 其余适配能力见[模块清单](../README.md#模块地图)。版本及迁移见[技术基线](TECH.md)。
 
 ## 使用方依赖
 
-在使用方的 `dependencyManagement` 中导入同版本的 `com.cloud:framework-dependencies` 和 `com.cloud:framework-starter-dependencies`，再按需声明无版本号的 `com.cloud:framework-starter-*`。前者管理基础契约和技术栈版本，后者仅管理下列 14 个生产 starter。测试模块不发布。正式发布前检查项目版本、导入的 BOM 和解析后的依赖树，禁止使用 SNAPSHOT。
+在使用方的 `dependencyManagement` 中导入同版本的 `com.cloud:framework-dependencies` 和 `com.cloud:framework-starter-dependencies`，再按需声明无版本号的 `com.cloud:framework-starter-*`。前者管理基础契约和技术栈版本，后者仅管理下列 13 个生产 starter。测试模块不发布。正式发布前检查项目版本、导入的 BOM 和解析后的依赖树，禁止使用 SNAPSHOT。
 
 各 starter 传递所需的 framework 契约。第三方 API 由使用方在编译和运行时提供，具体坐标见各模块 POM 的 `provided` 声明。使用方可通过已选的 Spring Boot 技术栈提供这些库，直接使用其 API 时应直接声明对应依赖。所有模块均使用 `spring-boot-autoconfigure` 和 Spring Context。Lombok、`mapstruct-processor`、`lombok-mapstruct-binding` 只用于构建 starter，无需在消费端运行时引入。
 
@@ -50,8 +50,7 @@
 | persistence-jpa | Hibernate ORM 的 `hibernate-core`。 |
 | persistence-mybatisplus | `mybatis-plus-annotation`、`mybatis-plus-extension` 和 `mybatis-plus-jsqlparser`。 |
 | scheduler-xxljob | `xxl-job-core` 和 Jakarta Validation。启用时提供 namespace 解析及管理端配置。 |
-| webmvc | `spring-webmvc`、Servlet 容器及其 Jakarta Servlet API、Jakarta Validation 和 SLF4J。 |
-| webflux | `spring-webflux`、`reactor-core`、Jakarta Validation 和 SLF4J。 |
+| web | 两种栈均需 Jakarta Validation API、校验实现（如 Hibernate Validator 及 EL）和 SLF4J。MVC 使用 `spring-webmvc`、Servlet 容器及 Jakarta Servlet API。WebFlux 使用 `spring-webflux` 和 `reactor-core`。 |
 
 配置绑定或请求校验需要可用的 Bean Validation 实现。Outbox 的两种模式都需要配置绑定校验和方法校验。Boot 应用可引入 `spring-boot-starter-validation` 并保留校验自动配置。最小类路径可使用 `hibernate-validator` 和默认消息插值所需的 Jakarta EL 实现（如 `tomcat-embed-el`）。版本管理不会自动引入运行时实现，也不会提供连接、事务或业务配置。
 
@@ -92,19 +91,22 @@
 - 两种策略共用 `AuditRecorder<AuditRecord>`。写入器通过 `record.policy()` 获取本次声明的策略。自定义记录实现必须提供非空的 `getPolicy()`。框架传递策略并处理故障传播。强制审计须由应用在调用前确认业务变更与审计记录能够原子生效，无法保障时拒绝操作。Actuator 仓库或注解本身不能证明原子性，参见[应用原子性验证](../framework-starter-tests/framework-starter-audit-actuator-test/docs/AuditAtomicityIT.md)。
 - 审计开关取值或声明配置非法时使用 `100004`。快照序列化、Actuator 反序列化分别使用 `100005`、`100006`。受拦截的方法按审计策略处理这些故障，强制审计对外仍使用 `100540`。
 - `AuditRecord.input()` 与 `output()` 是独立的 JSON 对象字符串，空字段集为 `{}`，显式声明的 null 字段保留。方法内修改入参及调用方修改返回对象均不改变已生成的快照。`correlationId()` 缺省为 null。可提供 `AuditSnapshotter` 替换默认实现，须遵守相同的快照契约。核心在提取时检查非空白及对象外层边界，完整 JSON 语法由实现方保证。
-- `AuditFailureHandler` 仅负责诊断。默认实现按策略及阶段逐次统计故障，聚合后才向 `auditFailureTaskExecutor` 提交异步日志摘要。限频不减少实际审计写入。默认诊断线程池仅通过名称限定注入，不参与普通业务执行器的默认选择。应用可提供同名 Executor，建议同时设置 `@Bean(defaultCandidate = false)` 以保持隔离。提供自定义处理器时不会创建默认诊断线程池。框架调用处理器的 `handle`，处理器抛出的运行时异常进入独立限频诊断。定时器正常运行时即使没有后续请求也会汇总，关闭时输出剩余计数，不改变方法执行或失败传播策略。详见[故障处理与限频](TECH.md#审计故障处理与限频)。
-- 每个[故障聚合窗口](TECH.md#审计故障窗口的并发与容量)最多保留 32 个常规分类。超限后按策略和阶段分别合并到 `other`，溢出分类不占常规名额。常规名额释放后，下一次新分类登记可以使用该名额，已合并的次数留在原 `other` 桶。首条立即生成摘要，此后按 60 秒间隔汇总。提交被拒时归还计数，不逐次重投。单个摘要超过 `Long.MAX_VALUE` 时饱和。限频只作用于诊断输出。
-- 默认处理器最多跟踪 1024 个未领取摘要，满额时归还计数。关闭时逐条尝试同步输出未领取摘要和窗口余数，已领取的输出可在关闭返回后完成。日志后端抛出运行时异常时继续处理其余摘要，失败的输出不重投。重复关闭或执行旧任务不会重复清算。详见[诊断任务归属与定时器生命周期](TECH.md#诊断任务归属与定时器生命周期)。
+- `AuditDefinition` 首个字段 `methodSignature` 保存[方法签名](TECH.md#启动时从-audit-编译-auditdefinition)。`AuditFailure.source` 在准备和终态构造失败时使用该格式，写入失败时使用写入器类型名。
+- `AuditFailureHandler` 仅定义 `handle(AuditFailure)`。构造故障时显式传入策略、阶段、来源和原因。自定义处理器替换默认实现，自行负责指标和诊断。处理器异常进入独立限频保护，审计策略由拦截器执行。
+- 默认实现使用可选的 `MeterRegistry` 在限频前逐次记录失败及实际阻断。缺少指标后端时仍输出受控诊断。日志条数不能推算失败次数。
+- [诊断限频](TECH.md#审计诊断限频与指标)使用 `IntervalRateLimiter`，尽力和强制审计各有 32 个分类名额，同一分类至少间隔 60 秒。限频只作用于日志，审计写入及故障传播照常执行。直接调用 SLF4J，异步输出由日志后端负责。
 
 [接入示例与验证](../framework-starter-tests/framework-starter-audit-actuator-test/docs/MethodAuditIT.md) · [消费方迁移](TECH.md#消费方迁移)
 
 应用须提供唯一可注入的 `AuditPrincipalResolver`，实现 `AuditResolver` 的 `resolve(method, targetType, arguments)` 返回非空白的稳定标识；通常从认证上下文或网关写入的请求头取值，仅在确认来源可信时才使用入参回退。写入器需提供 `AuditRecorder<AuditRecord>`，或引入 `framework-starter-audit-actuator` 使用 Actuator 默认写入器。缺少必需 Bean 时启动失败。
 
-使用 `-parameters` 编译含具名参数的声明。通过 Spring 代理调用公开同步方法。懒加载或工厂创建的对象在启动期只能预测接口时，首次拦截按具体实现补编译并缓存成功的定义。同一注册版本中，加入同一目标类型和具体方法本轮编译的调用共享成功定义或原始编译故障。等待者不会自行重试。失败不缓存，本轮结束后的新调用可以重新编译。各次调用独立执行审计策略和故障报告。不同方法可并行编译，自定义 `AuditActionResolver` 和 `AuditReturnFailureProfile` 应支持并发调用，避免在编译期间回调待编译的审计方法。详见[延迟编译与并发注册](TECH.md#延迟编译与并发注册)。扫描完成前已进入拦截器的调用或补编译失败按准备故障处理。已知尽力策略时仅执行业务一次，强制策略或无法判断策略时以 `100540` 阻止执行。自调用、手工创建的对象和直接注册的原始单例不受代理保护。不要使用 final 类或方法、异步及响应式入口。
+使用 `-parameters` 编译含具名参数的声明。应用须在启动时提供可确定的具体目标类型及最终审计声明。可预测具体类型的 `@Lazy` Bean 和 `FactoryBean` 产品无需提前创建。若扫描已发现审计声明，但只能确定接口或抽象类，启用审计时启动失败。建议让工厂方法声明具体返回类型，工厂产品提供具体类型信息。详见[审计定义的发布与读取](TECH.md#审计定义的发布与读取)。
+
+运行期只读。扫描完成前的调用或启动时不可见的实现声明可能缺少定义。拦截器逐次报告 `BEFORE_INVOKE` 故障，已知尽力策略时仅执行业务一次，强制策略或无法确定策略时以 `100540` 阻止执行。应用应在启动完成后开放入口。通过 Spring 代理调用公开同步方法。自调用、手工创建的对象和直接注册的原始单例不受代理保护。不要使用 final 类或方法、异步及响应式入口。
 
 只选取必要的安全字段。Starter 不做脱敏，也不内置遮蔽规则；字段值、主体、动作、资源、关联标识和公开错误消息均按原样写入，必须由声明方保证适合审计留存。禁止把完整请求、响应或敏感明文作为字段传入。生产环境需接入有确认能力的受控仓库及指标报警，内存仓库只用于测试。
 
-[模块目录](../framework-starter-audit/) · 基础契约 [`framework-audit`](../../framework/docs/SCOPE.md#framework-audit)
+[模块目录](../framework-starter-audit/) · 基础契约 [`framework-audit`](../../framework/docs/SCOPE.md#framework-audit)、[`framework-ratelimiter`](../../framework/docs/SCOPE.md#framework-ratelimiter)
 
 ### `framework-starter-audit-actuator`
 
@@ -228,25 +230,27 @@
 
 [模块目录](../framework-starter-scheduler-xxljob/)
 
-### `framework-starter-webmvc`
+### `framework-starter-web`
+
+引入单个模块，由应用选择 Web 技术栈。Servlet 应用仅装配 MVC，响应式应用仅装配 WebFlux。两套依赖同时存在时以实际应用类型为准。非 Web 应用不装配请求解析、异常处理或 CORS。模块不会传递引入 MVC、Servlet、WebFlux 或 Reactor。
+
+#### Spring MVC
 
 - 提供 Spring MVC 的 CORS（`framework.webmvc.cors`）和统一异常处理自动配置。
 - 支持标准请求体和无请求体的框架具体上下文请求参数，统一覆盖受保护 Header。AppRequest 的 appId/appPlatform/appVersion 来自 APP_ID/APP_PLATFORM/APP_VERSION，ClientContext.clientId 只来自 CLIENT_ID（X-Client-Id），AuthenticatedSessionContext 来自 USER_ID/SESSION_ID；不读取 X-Channel-Code。缺失 Header 也覆盖为 null。starter 只完成绑定；参数上的 `@Valid`/`@Validated` 负责校验必填契约。
 - MVC 统一返回无数据的标准错误响应。[请求绑定或当前 Controller 入参违规](TECH.md#web-校验异常分类)返回 `400/100020`，内部方法参数违规及来源不明的约束异常返回 `500/100000`。请求校验、请求体格式和其他协议拒绝使用对应 Web 入站错误；返回值约束异常与未分类异常返回 `INTERNAL_ERROR/500`。业务异常 `BizException` 保留既有 200 与稳定错误码；`TechException`（含 `FrameworkException`）返回 500 和技术错误标准消息，不透出调用点诊断文本。
 - MVC 的 ErrorResponseException 和实现 ErrorResponse 的标准 Servlet 协议异常保留原 HTTP 状态及响应 Header（如 405 的 Allow、415 的 Accept）；Controller 异常翻译不接管 Servlet Filter/Security 链。
 
-[模块目录](../framework-starter-webmvc/) · 基础契约 [`framework-core`](../../framework/docs/SCOPE.md#framework-core)、[`framework-ratelimiter`](../../framework/docs/SCOPE.md#framework-ratelimiter)
-
-### `framework-starter-webflux`
+#### Spring WebFlux
 
 - 提供 reactive 应用的 Controller 请求上下文绑定与 REST 异常翻译自动配置，不依赖 webmvc、gateway 或 Servlet。
 - 标准请求体及 reactive 请求体元素均先绑定受保护 Header，再执行入口声明的校验；保留原媒体类型、解码行为和标准请求体使用方式。
 - 支持无请求体的四个框架具体上下文请求类型，Header 字段与覆盖语义与 WebMVC 相同；版本声明由入口清洗，starter 不重复 gateway 规则。
 - 只在 reactive Web 应用生效，允许替换默认适配能力，并沿用应用已有的消息读取和校验配置；运行时技术由最终服务选择。
 - WebFlux 的统一错误响应遵循与 MVC 相同的状态映射；仅处理 Controller 边界：[请求绑定及当前 Controller 入参违规](TECH.md#web-校验异常分类)返回 `400/100020`，内部方法违规、返回值违规及来源不明的约束异常返回 `500/100000`；业务异常 `BizException` 保留错误码及既有 200 响应约定，`TechException`（含 `FrameworkException`）和未分类异常返回 500，ErrorResponseException（包括 ResponseStatusException）保留 HTTP 状态及响应 Header。不接管 WebFilter/Security 拒绝或代理响应。
-- 本模块不提供 CORS 自动配置；服务按部署策略配置，不覆盖 Spring Security 或 SCG 的 CORS 行为。
+- WebFlux 不提供 CORS 自动配置；服务按部署策略配置，不覆盖 Spring Security 或 SCG 的 CORS 行为。
 
-[模块目录](../framework-starter-webflux/) · 基础契约 [`framework-core`](../../framework/docs/SCOPE.md#framework-core)、[`framework-ratelimiter`](../../framework/docs/SCOPE.md#framework-ratelimiter)
+[模块目录](../framework-starter-web/) · 基础契约 [`framework-core`](../../framework/docs/SCOPE.md#framework-core)、[`framework-ratelimiter`](../../framework/docs/SCOPE.md#framework-ratelimiter)
 
 ## 默认日志边界
 

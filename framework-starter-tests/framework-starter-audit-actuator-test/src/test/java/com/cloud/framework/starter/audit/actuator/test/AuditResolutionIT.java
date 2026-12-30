@@ -17,7 +17,6 @@ import com.cloud.framework.starter.audit.definition.AuditDefinition;
 import com.cloud.framework.starter.audit.definition.AuditDefinitionRegistry;
 import com.cloud.framework.starter.audit.failure.AuditFailure;
 import com.cloud.framework.starter.audit.failure.AuditFailureHandler;
-import com.cloud.framework.starter.audit.resolver.AuditActionResolver;
 import com.cloud.framework.starter.audit.resolver.AuditPrincipalResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.reflect.Method;
@@ -26,17 +25,15 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.BeanInitializationException;
 import org.springframework.beans.factory.FactoryBean;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -47,18 +44,17 @@ import org.springframework.core.env.MapPropertySource;
 class AuditResolutionIT {
 
     @Test
-    void shouldCompileActualLazyTargetOnceForBothProxyKinds() throws NoSuchMethodException {
+    void shouldCompileConcreteLazyTargetBeforeInstantiationForBothProxyKinds() throws NoSuchMethodException {
         for (boolean classProxy : List.of(false, true)) {
             try (AnnotationConfigApplicationContext context = start(LazyConfig.class, classProxy)) {
                 assertFalse(context.getBeanFactory().containsSingleton("operation"));
                 AuditDefinitionRegistry registry = context.getBean(AuditDefinitionRegistry.class);
                 Method method = Target.class.getMethod("run");
-                assertNull(registry.get(method, Target.class));
+                AuditDefinition compiled = registry.get(method, Target.class);
+                assertEquals(AuditPolicy.REQUIRED, compiled.policy());
                 Operation operation = context.getBean(Operation.class);
                 assertEquals(!classProxy, Proxy.isProxyClass(operation.getClass()));
                 operation.run();
-                AuditDefinition compiled = registry.get(method, Target.class);
-                assertEquals(AuditPolicy.REQUIRED, compiled.policy());
                 operation.run();
                 assertSame(compiled, registry.get(method, Target.class));
                 Probe probe = context.getBean(Probe.class);
@@ -70,14 +66,15 @@ class AuditResolutionIT {
     }
 
     @Test
-    void shouldRecordEveryConcurrentFirstInvocationForBothProxyKinds() throws Exception {
+    void shouldShareStartupDefinitionAcrossConcurrentCallsForBothProxyKinds() throws Exception {
         for (boolean classProxy : List.of(false, true)) {
             try (AnnotationConfigApplicationContext context = start(LazyConfig.class, classProxy)) {
                 Operation operation = context.getBean(Operation.class);
                 assertEquals(!classProxy, Proxy.isProxyClass(operation.getClass()));
                 AuditDefinitionRegistry registry = context.getBean(AuditDefinitionRegistry.class);
                 Method method = Target.class.getMethod("run");
-                assertNull(registry.get(method, Target.class));
+                AuditDefinition compiled = registry.get(method, Target.class);
+                assertEquals(AuditPolicy.REQUIRED, compiled.policy());
                 int workers = 8;
                 var start = new CyclicBarrier(workers);
                 ExecutorService pool = Executors.newFixedThreadPool(workers);
@@ -90,8 +87,6 @@ class AuditResolutionIT {
                             return registry.get(method, Target.class);
                         }));
                     }
-                    AuditDefinition compiled = tasks.get(0).get(10, TimeUnit.SECONDS);
-                    assertEquals(AuditPolicy.REQUIRED, compiled.policy());
                     for (Future<AuditDefinition> task : tasks) {
                         assertSame(compiled, task.get(10, TimeUnit.SECONDS));
                     }
@@ -109,9 +104,14 @@ class AuditResolutionIT {
     }
 
     @Test
-    void shouldApplyInterfaceDeclarationToFactoryProduct() {
+    void shouldApplyInterfaceDeclarationToFactoryProduct() throws NoSuchMethodException {
         try (AnnotationConfigApplicationContext context = start(ProductFactory.class, false)) {
+            var registry = context.getBean(AuditDefinitionRegistry.class);
+            var method = Operation.class.getMethod("run");
+            var definition = registry.get(method, Product.class);
+            assertEquals(AuditPolicy.BEST_EFFORT, definition.policy());
             context.getBean(Operation.class).run();
+            assertSame(definition, registry.get(method, Product.class));
             Probe probe = context.getBean(Probe.class);
             assertEquals(1, probe.records.size());
             assertEquals("contract", probe.records.get(0).action());
@@ -119,80 +119,27 @@ class AuditResolutionIT {
     }
 
     @Test
-    void shouldApplyPolicyOnInvalidLateDeclarations() {
-        try (AnnotationConfigApplicationContext context = start(InvalidConfig.class, false)) {
-            verifyPreparationFailure(context.getBean(Calls.class), context.getBean(Probe.class));
-        }
+    void shouldRejectKnownAuditedInterfaceWithoutPredictableImplementation() {
+        var failure = assertThrows(BeanInitializationException.class,
+                () -> start(InterfaceConfig.class, false));
+        assertTrue(failure.getMessage().contains("concrete target type"));
     }
 
     @Test
-    void shouldApplyPolicyPerCallerWhenLazyCompilationFailsAndThenRecovers() throws Exception {
+    void shouldRespectActualPoliciesOnEveryMissingDefinitionWithoutPopulatingTheRegistry() throws Exception {
         for (boolean classProxy : List.of(false, true)) {
-            for (AuditPolicy policy : AuditPolicy.values()) {
-                try (var context = start(RetryConfig.class, classProxy)) {
-                    Calls calls = context.getBean(Calls.class);
-                    assertEquals(!classProxy, Proxy.isProxyClass(calls.getClass()));
-                    var resolver = context.getBean(RetryResolver.class);
-                    var probe = context.getBean(Probe.class);
-                    var mutations = new AtomicInteger();
-                    Runnable invoke = policy == AuditPolicy.REQUIRED
-                            ? () -> calls.mandatory(mutations::incrementAndGet)
-                            : () -> calls.optional(mutations::incrementAndGet);
-                    Runnable attempt = () -> {
-                        if (policy == AuditPolicy.REQUIRED) {
-                            FrameworkException blocked = assertThrows(FrameworkException.class, invoke::run);
-                            assertEquals("100540", blocked.getErrorCode());
-                            assertSame(resolver.failure, blocked.getCause());
-                        } else {
-                            invoke.run();
-                        }
-                    };
-                    runOverlapping(attempt, resolver);
-                    int completed = policy == AuditPolicy.REQUIRED ? 0 : 2;
-                    assertEquals(completed, mutations.get());
-                    assertEquals(1, resolver.attempts.get());
-                    assertEquals(2, probe.failures.size());
-                    for (AuditFailure failure : probe.failures) {
-                        assertSame(resolver.failure, failure.cause());
-                        assertEquals(policy, failure.policy());
-                        assertEquals(AuditFailure.Stage.BEFORE_INVOKE, failure.stage());
-                    }
-                    assertTrue(probe.records.isEmpty());
-                    invoke.run();
-                    invoke.run();
-                    assertEquals(2, resolver.attempts.get());
-                    assertEquals(completed + 2, mutations.get());
-                    assertEquals(2, probe.records.size());
-                    assertTrue(probe.records.stream().allMatch(record -> "recovered".equals(record.action())));
+            try (var context = start(HiddenConfig.class, classProxy)) {
+                Calls calls = context.getBean(Calls.class);
+                assertEquals(!classProxy, Proxy.isProxyClass(calls.getClass()));
+                Probe probe = context.getBean(Probe.class);
+                for (int round = 0; round < 2; round++) {
+                    verifyPreparationFailure(calls, probe);
+                    probe.failures.clear();
                 }
+                var registry = context.getBean(AuditDefinitionRegistry.class);
+                assertNull(registry.get(Valid.class.getMethod("optional", Runnable.class), Valid.class));
+                assertNull(registry.get(Valid.class.getMethod("mandatory", Runnable.class), Valid.class));
             }
-        }
-    }
-
-    private static void runOverlapping(Runnable attempt, RetryResolver resolver) throws Exception {
-        ExecutorService pool = Executors.newFixedThreadPool(2);
-        try {
-            Future<?> owner = pool.submit(attempt);
-            assertTrue(resolver.entered.await(5, TimeUnit.SECONDS));
-            var worker = new CompletableFuture<Thread>();
-            Future<?> waiter = pool.submit(() -> {
-                worker.complete(Thread.currentThread());
-                attempt.run();
-            });
-            Thread thread = worker.get(5, TimeUnit.SECONDS);
-            long start = System.nanoTime();
-            while (thread.getState() != Thread.State.WAITING && !waiter.isDone()) {
-                assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5));
-                LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(100));
-            }
-            assertFalse(waiter.isDone());
-            resolver.release.countDown();
-            owner.get(5, TimeUnit.SECONDS);
-            waiter.get(5, TimeUnit.SECONDS);
-        } finally {
-            resolver.release.countDown();
-            pool.shutdownNow();
-            assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
         }
     }
 
@@ -217,6 +164,37 @@ class AuditResolutionIT {
         assertEquals(List.of(AuditPolicy.BEST_EFFORT, AuditPolicy.REQUIRED),
                 probe.failures.stream().map(AuditFailure::policy).toList());
         assertTrue(probe.failures.stream().allMatch(failure -> failure.stage() == AuditFailure.Stage.BEFORE_INVOKE));
+        assertEquals(List.of(Valid.class.getName() + "#optional(java.lang.Runnable)",
+                        Valid.class.getName() + "#mandatory(java.lang.Runnable)"),
+                probe.failures.stream().map(AuditFailure::source).toList());
+    }
+
+    @Test
+    void shouldReportCompiledSignaturesForInputAndOutputFailures() {
+        try (var context = start(InvalidFields.class, false)) {
+            InvalidFields service = context.getBean(InvalidFields.class);
+            assertEquals("ok", service.before("private-value"));
+            assertEquals("ok", service.after());
+            Probe probe = context.getBean(Probe.class);
+            assertTrue(probe.records.isEmpty());
+            assertEquals(List.of(AuditFailure.Stage.BEFORE_INVOKE, AuditFailure.Stage.AFTER_INVOKE),
+                    probe.failures.stream().map(AuditFailure::stage).toList());
+            assertEquals(List.of(InvalidFields.class.getName() + "#before(java.lang.String)",
+                            InvalidFields.class.getName() + "#after()"),
+                    probe.failures.stream().map(AuditFailure::source).toList());
+        }
+    }
+
+    public static class InvalidFields {
+        @Audit(resourceType = "item", action = "read", input = @Audit.Field(name = "id", value = "#value.missing"))
+        public String before(String value) {
+            return "ok";
+        }
+
+        @Audit(resourceType = "item", action = "read", onReturnSuccess = @Audit.Field(name = "id", value = "missing"))
+        public String after() {
+            return "ok";
+        }
     }
 
     @Test
@@ -232,6 +210,7 @@ class AuditResolutionIT {
             assertNull(attached.getCause());
             assertSame(probe.shared, probe.failures.get(0).cause());
             assertEquals(AuditFailure.Stage.WRITE, probe.failures.get(0).stage());
+            assertEquals(Probe.class.getName(), probe.failures.get(0).source());
         }
     }
 
@@ -248,8 +227,13 @@ class AuditResolutionIT {
                     .getBeanDefinition("org.springframework.aop.config.internalAutoProxyCreator")
                     .getPropertyValues().add("proxyTargetClass", true));
         }
-        context.refresh();
-        return context;
+        try {
+            context.refresh();
+            return context;
+        } catch (RuntimeException | Error failure) {
+            context.close();
+            throw failure;
+        }
     }
 
     static class Probe implements AuditRecorder<AuditRecord>, AuditFailureHandler {
@@ -287,7 +271,7 @@ class AuditResolutionIT {
     static class LazyConfig {
         @Bean
         @Lazy
-        Operation operation() {
+        Target operation() {
             return new Target();
         }
     }
@@ -297,15 +281,15 @@ class AuditResolutionIT {
         public void run() {}
     }
 
-    static class ProductFactory implements FactoryBean<Operation> {
+    static class ProductFactory implements FactoryBean<Product> {
         @Override
-        public Operation getObject() {
+        public Product getObject() {
             return new Product();
         }
 
         @Override
         public Class<?> getObjectType() {
-            return Operation.class;
+            return Product.class;
         }
     }
 
@@ -314,76 +298,21 @@ class AuditResolutionIT {
         void mandatory(Runnable change);
     }
 
-    public static class RetryTarget implements Calls {
-        @Override
-        @Audit(resourceType = "item")
-        public void optional(Runnable change) {
-            change.run();
-        }
-
-        @Override
-        @Audit(policy = AuditPolicy.REQUIRED, resourceType = "item")
-        public void mandatory(Runnable change) {
-            change.run();
-        }
-    }
-
-    static class RetryResolver implements AuditActionResolver {
-        final AtomicInteger attempts = new AtomicInteger();
-        final CountDownLatch entered = new CountDownLatch(1);
-        final CountDownLatch release = new CountDownLatch(1);
-        final IllegalStateException failure = new IllegalStateException("resolver unavailable");
-
-        @Override
-        public String resolve(Method method, Class<?> targetType, Object[] arguments) {
-            if (attempts.incrementAndGet() == 1) {
-                entered.countDown();
-                try {
-                    assertTrue(release.await(10, TimeUnit.SECONDS));
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new AssertionError(interrupted);
-                }
-                throw failure;
-            }
-            return "recovered";
+    @Configuration(proxyBeanMethods = false)
+    static class InterfaceConfig {
+        @Bean
+        @Lazy
+        Operation operation() {
+            return new Target();
         }
     }
 
     @Configuration(proxyBeanMethods = false)
-    static class RetryConfig {
+    static class HiddenConfig {
         @Bean
         @Lazy
         Calls calls() {
-            return new RetryTarget();
-        }
-
-        @Bean
-        RetryResolver resolver() {
-            return new RetryResolver();
-        }
-    }
-
-    public static class Invalid implements Calls {
-        @Override
-        @Audit(resourceType = " ", action = "change")
-        public void optional(Runnable change) {
-            change.run();
-        }
-
-        @Override
-        @Audit(policy = AuditPolicy.REQUIRED, resourceType = " ", action = "change")
-        public void mandatory(Runnable change) {
-            change.run();
-        }
-    }
-
-    @Configuration(proxyBeanMethods = false)
-    static class InvalidConfig {
-        @Bean
-        @Lazy
-        Calls calls() {
-            return new Invalid();
+            return new Valid();
         }
     }
 

@@ -42,6 +42,7 @@ final class AuditExpressions {
         RETURN_VALUE
     }
 
+    private final String methodLocation;
     private final Method method;
     private final ParameterNameDiscoverer discoverer;
     private final SpelExpressionParser parser = new SpelExpressionParser();
@@ -121,6 +122,6 @@ final class AuditExpressions {
     }
 
     private String location(String attribute) {
-        return "@Audit " + method.toGenericString() + " " + attribute;
+        return methodLocation + " " + attribute;
     }
 }

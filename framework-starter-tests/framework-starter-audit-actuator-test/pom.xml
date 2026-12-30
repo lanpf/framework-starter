@@ -23,12 +23,7 @@
     <dependencies>
         <dependency>
             <groupId>com.cloud</groupId>
-            <artifactId>framework-starter-webmvc</artifactId>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>com.cloud</groupId>
-            <artifactId>framework-starter-webflux</artifactId>
+            <artifactId>framework-starter-web</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

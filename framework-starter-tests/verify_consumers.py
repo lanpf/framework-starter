@@ -27,8 +27,7 @@ CALLS = {
     "persistence-jpa": "new persistence.jpa.PersistenceJpaAutoConfiguration().persistenceProperties()",
     "persistence-mybatisplus": "new persistence.mybatisplus.PersistenceMybatisPlusAutoConfiguration().persistenceProperties()",
     "scheduler-xxljob": "new scheduler.xxljob.XxlJobSchedulerAutoConfiguration().xxlJobSchedulerProperties()",
-    "webflux": "new webflux.error.WebFluxExceptionHandler().failure(new Exception()).getStatusCode().value() == 500",
-    "webmvc": "new webmvc.error.WebMvcExceptionHandler().failure(new Exception()).getStatusCode().value() == 500",
+    "web": None,
 }
 # Keep the documented audit classpaths independent of additions to the starter POMs.
 AUDIT_COMMON = (("com.fasterxml.jackson.core", "jackson-databind"),
@@ -77,11 +76,13 @@ def create_consumer(base, name, jar):
         for (group, artifact), scope in dependencies(ROOT / (PREFIX + name)).items():
             if scope == "provided" and artifact not in EXCLUDED:
                 deps += dependency(group, artifact)
-    if name == "outbox":
+    if name in ("web", "outbox"):
         deps += dependency("org.hibernate.validator", "hibernate-validator")
         deps += dependency("org.apache.tomcat.embed", "tomcat-embed-el")
+    if name == "outbox":
         deps += dependency("com.fasterxml.jackson.datatype", "jackson-datatype-jsr310")
-    if name == "webmvc":
+    if name == "web":
+        deps += dependency("org.springframework", "spring-test")
         deps += dependency("jakarta.servlet", "jakarta.servlet-api")
     if name == "persistence-mybatisplus":
         deps += dependency("com.h2database", "h2")
@@ -92,6 +93,10 @@ def create_consumer(base, name, jar):
     checks = [f'Class.forName("{c}").getDeclaredMethods();' for c in configs if c and not c.startswith("#")]
     if not checks:
         raise ValueError(f"Empty auto-configuration list in {jar}")
+    if name == "web":
+        probe = ROOT / "framework-starter-tests/src/it/web/WebProbe.java"
+        (source / probe.name).write_text(probe.read_text())
+        return
     call = CALLS[name]
     prefix = "com.cloud.framework.starter."
     expression = call.replace("new ", "new " + prefix, 1) if call.startswith("new ") else prefix + call
@@ -196,38 +201,6 @@ def create_consumer(base, name, jar):
                     Integer, java.util.List<String>> pending =
                     {prefix}outbox.persistence.IntegrationEventOutboxRepository::findPendingBatchIds;
         """)
-    if name in ("webmvc", "webflux"):
-        handler = "WebMvcExceptionHandler" if name == "webmvc" else "WebFluxExceptionHandler"
-        checks.append(f"""
-            var handler = new {prefix}{name}.error.{handler}();
-            com.cloud.framework.kernel.error.FrameworkException failure =
-                    com.cloud.framework.kernel.error.FrameworkException.illegalArgument();
-            for (int i = 0; i < 2; i++) {{
-                org.springframework.http.ResponseEntity<com.cloud.framework.core.response.Result<Void>> response =
-                        handler.failure(failure);
-                if (response.getStatusCode().value() != 500
-                        || !"100001".equals(response.getBody().code())
-                        || !"FRAMEWORK: Illegal argument".equals(response.getBody().message())
-                        || response.getBody().data() != null) {{
-                    throw new AssertionError();
-                }}
-                response = handler.validationFailure(new jakarta.validation.ConstraintViolationException(
-                        "private-" + i, java.util.Set.of()));
-                if (response.getStatusCode().value() != 500
-                        || !"100000".equals(response.getBody().code())
-                        || !"FRAMEWORK: Internal error".equals(response.getBody().message())
-                        || response.getBody().data() != null) {{
-                    throw new AssertionError("Unattributed validation must be a server error");
-                }}
-                response = handler.failure(new IllegalStateException("private-" + i));
-                if (response.getStatusCode().value() != 500
-                        || !"100000".equals(response.getBody().code())
-                        || !"FRAMEWORK: Internal error".equals(response.getBody().message())
-                        || response.getBody().data() != null) {{
-                    throw new AssertionError();
-                }}
-            }}
-        """)
     if name in AUDIT_APIS:
         probe = ROOT / "framework-starter-tests" / "src/it" / name / "AuditProbe.java"
         (source / "AuditProbe.java").write_text(probe.read_text())
@@ -264,6 +237,18 @@ def create_consumer(base, name, jar):
             {os.linesep.join(checks)}
         }}
     }}""")
+
+
+def verify_web(target, paths):
+    mvc = ("spring-webmvc-", "jakarta.servlet-api-")
+    flux = ("spring-webflux-", "reactor-core-", "reactive-streams-")
+    for mode, excluded in (
+            ("mvc", flux), ("flux", mvc), ("both-mvc", ()), ("both-flux", ()),
+            ("both-none", ()), ("none", mvc + flux + ("spring-web-",))):
+        jars = [str(path) for path in paths if not path.name.startswith(excluded)]
+        cp = os.pathsep.join([str(target / "classes"), *jars])
+        subprocess.run(["java", "-cp", cp, "probe.WebProbe", mode], cwd=target, check=True)
+        print("web", mode, "OK", flush=True)
 
 
 def installed(repo, project, version):
@@ -340,6 +325,9 @@ def verify(repo, release):
             starters = [path for path in paths if path.name.startswith(PREFIX)]
             if starters != [jars[PREFIX + name]]:
                 raise ValueError(f"Unexpected starter classpath for {name}: {starters}")
+            if name == "web":
+                verify_web(target, paths)
+                continue
             subprocess.run(["java", "-cp", str(target / "classes") + os.pathsep + cp, "Probe"],
                            cwd=target, check=True)
             print(name, "OK", flush=True)

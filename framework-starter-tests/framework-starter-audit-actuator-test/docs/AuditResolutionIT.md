@@ -10,12 +10,13 @@ mvn -Pintegration-tests -pl :framework-starter-audit-actuator-test -am verify -D
 
 | 场景 | 观察点及预期 |
 | --- | --- |
-| 懒加载接口 Bean | JDK 与 CGLIB 代理均不提前创建目标。首次调用采用实现类的 REQUIRED 和 actual 动作，第二次复用定义，两次调用均写入 |
-| 并发首次调用懒加载 Bean | JDK 和 CGLIB 代理各由 8 个线程同时首次调用。每组共享同一具体定义、记录 8 条 actual 动作与 REQUIRED 策略，无故障诊断 |
-| 同轮编译失败及恢复 | JDK 和 CGLIB 代理分别覆盖两种审计策略。两个重叠请求只编译一次，分别报告 BEFORE_INVOKE 和同一原因。尽力策略执行业务两次，强制策略两次返回 100540 且业务执行零次。后两次调用只补编译一次并分别写入 |
-| FactoryBean 产品 | 具体类沿用接口的 contract 动作，写入一条记录 |
-| 无效的延迟声明 | 两次 BEFORE_INVOKE 诊断，尽力执行一次，强制抛 100540，未写入 |
+| 可预测具体类型的懒加载 Bean | JDK 和 CGLIB 代理在首次取 Bean 前已有 REQUIRED 定义，目标仍未实例化。两次调用共享该定义并分别写入 actual 动作 |
+| 并发只读访问 | 两种代理各由 8 个线程调用，各线程均读取同一份启动定义，分别写入 8 条记录，无故障诊断 |
+| 已知审计接口但无法预测实现 | 启动失败，错误指出需提供具体目标类型 |
+| FactoryBean 产品 | 启动时按具体产品类型编译继承自接口的 contract 动作，调用后仍为原定义 |
+| 仅实现类可见的声明 | 两种代理分别执行两轮，每轮两个 BEFORE_INVOKE 诊断均使用实现类的方法签名，尽力执行业务一次，强制抛 100540，未写入，注册表始终无对应条目 |
 | 初始化期间调用 | 索引发布前按声明策略处理，发布后强制调用成功写入 |
-| 同一异常实例 | 保留原业务异常和 WRITE 诊断，附加一条 cause 为空的 100540 |
+| 入参和出参表达式求值失败 | `BEFORE_INVOKE` 与 `AFTER_INVOKE` 的来源分别为完整声明类名加 `#before(java.lang.String)` 和 `#after()`，不含实参值 |
+| 同一异常实例 | WRITE 来源为写入器类型名。保留原业务异常和 WRITE 诊断，附加一条 cause 为空的 100540 |
 
-检查本模块 `target/failsafe-reports/`，预期 7 项通过，无跳过。真实持久化边界见 [AuditAtomicityIT](AuditAtomicityIT.md)。
+检查本模块 `target/failsafe-reports/`，预期 8 项通过，无跳过。真实持久化边界见 [AuditAtomicityIT](AuditAtomicityIT.md)。

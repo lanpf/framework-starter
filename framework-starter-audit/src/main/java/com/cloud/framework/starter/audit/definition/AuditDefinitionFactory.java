@@ -39,11 +39,11 @@ public final class AuditDefinitionFactory {
 
     public AuditDefinition create(Class<?> targetClass, Method method, Audit audit) {
         Require.notNull(targetClass, "Audit target class must not be null.");
-        Require.notNull(method, "Audit method must not be null.");
+        String methodSignature = AuditDefinition.formatMethodSignature(method);
         Require.notNull(audit, "Audit declaration must not be null.");
-        String location = "@Audit " + method.toGenericString();
+        String location = "@Audit " + methodSignature;
         validate(targetClass, method, audit, location);
-        AuditExpressions expressions = new AuditExpressions(method, names);
+        AuditExpressions expressions = new AuditExpressions(location, method, names);
         Expression resourceType = expressions.template(audit.resourceType(), "resourceType");
         Expression action = resolveAction(targetClass, method, audit, expressions, location);
 
@@ -53,7 +53,7 @@ public final class AuditDefinitionFactory {
                 ? audit.returnFailureWhen() : profile.returnFailureWhen();
         List<AuditReturnFailureProfile.Field> failures = audit.onReturnFailure().length == 0
                 ? profile.onReturnFailure() : fields(audit.onReturnFailure());
-        return new AuditDefinition(audit.policy(), method.toGenericString(), resourceType, action,
+        return new AuditDefinition(methodSignature, audit.policy(), resourceType, action,
                 expressions.optional(audit.correlationId(), "correlationId", METHOD_ARGUMENTS),
                 expressions.fields(fields(audit.input()), "input", METHOD_ARGUMENTS),
                 expressions.optional(condition, "returnFailureWhen", RETURN_VALUE),

@@ -140,21 +140,17 @@ class AuditDefinitionScannerTest {
     }
 
     @Test
-    void shouldRejectKnownAuditTargetAndKeepPreviousSnapshotWhenScanFails() throws Exception {
+    void shouldNotPublishPartialDefinitionsWhenScanFails() throws Exception {
         DefaultListableBeanFactory beans = new DefaultListableBeanFactory();
         beans.registerSingleton("existing", new Service());
-        AuditDefinitionScanner scanner = new AuditDefinitionScanner(beans, factory, registry);
-        scanner.afterSingletonsInstantiated();
-        Method method = Service.class.getMethod("run");
-        AuditDefinition previous = registry.get(method, Service.class);
-        assertNotNull(previous);
         beans.registerSingleton("broken", new Broken());
+        AuditDefinitionScanner scanner = new AuditDefinitionScanner(beans, factory, registry);
         BeanInitializationException error = assertThrows(BeanInitializationException.class,
                 scanner::afterSingletonsInstantiated);
         assertTrue(error.getMessage().contains("'broken'"));
-        assertTrue(error.getMessage().contains("Broken.run"));
+        assertTrue(error.getMessage().contains("Broken#run("));
         assertNotNull(error.getCause());
-        assertSame(previous, registry.get(method, Service.class));
+        assertNull(registry.get(Service.class.getMethod("run"), Service.class));
         assertNull(registry.get(Broken.class.getMethod("run"), Broken.class));
     }
 

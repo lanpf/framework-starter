@@ -46,6 +46,10 @@
             <artifactId>framework-kernel</artifactId>
         </dependency>
         <dependency>
+            <groupId>com.cloud</groupId>
+            <artifactId>framework-ratelimiter</artifactId>
+        </dependency>
+        <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>
             <scope>provided</scope>

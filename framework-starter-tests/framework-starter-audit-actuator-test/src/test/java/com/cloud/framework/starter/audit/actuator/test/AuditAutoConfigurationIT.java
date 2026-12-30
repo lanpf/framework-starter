@@ -1,9 +1,7 @@
 package com.cloud.framework.starter.audit.actuator.test;
 
-import static com.cloud.framework.starter.audit.failure.AuditFailureHandler.AUDIT_FAILURE_EXECUTOR_BEAN_NAME;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -39,7 +37,7 @@ class AuditAutoConfigurationIT {
     void shouldKeepBootExecutorForUnqualifiedAsyncCalls() throws Exception {
         try (AnnotationConfigApplicationContext context = start()) {
             Executor business = context.getBean("applicationTaskExecutor", Executor.class);
-            assertNotSame(business, context.getBean(AUDIT_FAILURE_EXECUTOR_BEAN_NAME));
+            assertEquals(1, context.getBeansOfType(Executor.class).size());
             assertSame(business, context.getBean(Client.class).executor());
             String thread = context.getBean(Worker.class).thread().get(5, TimeUnit.SECONDS);
             assertTrue(thread.startsWith("business-"), thread);
@@ -50,23 +48,14 @@ class AuditAutoConfigurationIT {
     void shouldKeepApplicationExecutorAsInjectionTarget() {
         try (AnnotationConfigApplicationContext context = start(BusinessExecutor.class)) {
             assertSame(context.getBean("businessExecutor"), context.getBean(Client.class).executor());
-            assertNotSame(context.getBean("businessExecutor"), context.getBean(AUDIT_FAILURE_EXECUTOR_BEAN_NAME));
+            assertEquals(1, context.getBeansOfType(Executor.class).size());
         }
     }
 
     @Test
-    void shouldUseNamedReplacementForDiagnostics() {
-        try (AnnotationConfigApplicationContext context = start(Replacement.class)) {
-            context.getBean(AuditFailureHandler.class).handle(
-                    new AuditFailure(AuditFailure.Stage.WRITE, new IllegalStateException()));
-            assertEquals(1, context.getBean(Replacement.class).calls.get());
-        }
-    }
-
-    @Test
-    void shouldSkipDiagnosticExecutorForCustomHandler() {
+    void shouldUseCustomFailureHandler() {
         try (AnnotationConfigApplicationContext context = start(CustomHandler.class)) {
-            assertFalse(context.containsBean(AUDIT_FAILURE_EXECUTOR_BEAN_NAME));
+            assertSame(context.getBean(CustomHandler.class), context.getBean(AuditFailureHandler.class));
             assertTrue(context.containsBean("applicationTaskExecutor"));
         }
     }
@@ -131,19 +120,6 @@ class AuditAutoConfigurationIT {
         @Bean
         Executor businessExecutor() {
             return Runnable::run;
-        }
-    }
-
-    @Configuration(proxyBeanMethods = false)
-    static class Replacement {
-        final AtomicInteger calls = new AtomicInteger();
-
-        @Bean(name = AUDIT_FAILURE_EXECUTOR_BEAN_NAME, defaultCandidate = false)
-        Executor replacement() {
-            return task -> {
-                calls.incrementAndGet();
-                task.run();
-            };
         }
     }
 

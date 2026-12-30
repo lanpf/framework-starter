@@ -4,6 +4,7 @@ import com.cloud.framework.audit.Audit;
 import com.cloud.framework.audit.AuditPolicy;
 import com.cloud.framework.kernel.error.FrameworkException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -42,7 +43,7 @@ public final class AuditDefinitionScanner implements SmartInitializingSingleton 
                 index.put(target, methods);
             }
         });
-        definitionRegistry.register(index, definitionFactory);
+        definitionRegistry.register(index);
     }
 
     /** 关闭审计时只检查强制声明，不编译表达式也不创建写入器。 */
@@ -130,7 +131,12 @@ public final class AuditDefinitionScanner implements SmartInitializingSingleton 
 
     private Map<Method, AuditDefinition> scan(Class<?> target) {
         Map<Method, AuditDefinition> entries = new HashMap<>();
-        annotatedMethods(target).forEach((method, audit) ->
+        Map<Method, Audit> declarations = annotatedMethods(target);
+        if (!declarations.isEmpty() && (target.isInterface() || Modifier.isAbstract(target.getModifiers()))) {
+            throw FrameworkException.configurationInvalid(
+                    "An @Audit declaration requires a concrete target type at startup: " + target.getName());
+        }
+        declarations.forEach((method, audit) ->
                 entries.put(method, definitionFactory.create(target, method, audit)));
         return entries;
     }

@@ -8,7 +8,7 @@
 - 本地联调时，先在相邻 [framework](../framework/README.md) 根目录执行 `mvn clean install`，再使用同一 Maven 本地仓库构建本工程。两个工程的版本管理入口需[保持同版本](docs/SCOPE.md#使用方依赖)。
 - 构建并安装生产模块及版本管理 POM：`mvn install`
 - 只运行单元测试：`mvn test`
-- 检查生产与测试直接依赖、BOM、安装产物及 14 个独立消费工程，按[发布前检查](docs/TECH.md#发布前检查)执行。
+- 检查生产与测试直接依赖、BOM、安装产物及 13 个独立消费工程，按[发布前检查](docs/TECH.md#发布前检查)执行。
 - 集成测试位于 `framework-starter-tests` 下的测试子模块，不随常规 `verify` 重复执行；按需运行受影响场景，例如：
 
 ```bash
@@ -33,8 +33,7 @@ mvn -Pintegration-tests -pl :framework-starter-outbox-rabbitmq-test -am verify
 | [`framework-starter-persistence-jpa`](docs/SCOPE.md#framework-starter-persistence-jpa) | Hibernate 表名前缀/后缀命名策略 |
 | [`framework-starter-persistence-mybatisplus`](docs/SCOPE.md#framework-starter-persistence-mybatisplus) | 分页与动态表名拦截器装配 |
 | [`framework-starter-scheduler-xxljob`](docs/SCOPE.md#framework-starter-scheduler-xxljob) | XXL-JOB executor 装配与校验 |
-| [`framework-starter-webmvc`](docs/SCOPE.md#framework-starter-webmvc) | CORS、统一异常处理、App/Client/会话 Header 请求绑定 |
-| [`framework-starter-webflux`](docs/SCOPE.md#framework-starter-webflux) | reactive Controller 的标准 RequestBody 上下文绑定、校验与异常翻译 |
+| [`framework-starter-web`](docs/SCOPE.md#framework-starter-web) | Spring MVC 与 WebFlux 的请求上下文绑定、校验异常翻译及 MVC CORS |
 | [`framework-starter-audit`](docs/SCOPE.md#framework-starter-audit) | 同步方法审计核心：定义扫描、解析 SPI、调用拦截与入参摘要校验 |
 | [`framework-starter-audit-actuator`](docs/SCOPE.md#framework-starter-audit-actuator) | 独立的 Actuator 审计写入器，方法拦截需另选 audit |
 | [`framework-starter-tests`](docs/SCOPE.md#集成测试工程) | 按能力或场景组织的集成测试子模块（audit-actuator、logging、lock-redis、message-rabbitmq-delayed、outbox-rabbitmq、outbox-jpa-rabbitmq） |

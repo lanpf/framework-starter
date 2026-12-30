@@ -21,6 +21,9 @@ import org.springframework.core.annotation.Order;
 @AutoConfiguration
 @ConditionalOnClass(MybatisPlusInterceptor.class)
 public class PersistenceMybatisPlusAutoConfiguration {
+    public static final String PAGINATION_INNER_INTERCEPTOR_BEAN_NAME = "paginationInnerInterceptor";
+    public static final String DYNAMIC_TABLE_NAME_INNER_INTERCEPTOR_BEAN_NAME = "dynamicTableNameInnerInterceptor";
+
     @Bean
     @ConditionalOnMissingBean
     @ConfigurationProperties(prefix = "framework.persistence")
@@ -36,8 +39,8 @@ public class PersistenceMybatisPlusAutoConfiguration {
         return interceptor;
     }
 
-    @Bean(name = "paginationInnerInterceptor")
-    @ConditionalOnMissingBean(name = "paginationInnerInterceptor")
+    @Bean(name = PAGINATION_INNER_INTERCEPTOR_BEAN_NAME)
+    @ConditionalOnMissingBean(name = PAGINATION_INNER_INTERCEPTOR_BEAN_NAME)
     public InnerInterceptor paginationInnerInterceptor(PersistenceProperties properties) {
         DbType dbType = DbType.getDbType(properties.getDatabase());
         if (dbType == DbType.OTHER) {
@@ -49,8 +52,8 @@ public class PersistenceMybatisPlusAutoConfiguration {
         return new PaginationInnerInterceptor(dbType);
     }
 
-    @Bean(name = "dynamicTableNameInnerInterceptor")
-    @ConditionalOnMissingBean(name = "dynamicTableNameInnerInterceptor")
+    @Bean(name = DYNAMIC_TABLE_NAME_INNER_INTERCEPTOR_BEAN_NAME)
+    @ConditionalOnMissingBean(name = DYNAMIC_TABLE_NAME_INNER_INTERCEPTOR_BEAN_NAME)
     @Order(Ordered.HIGHEST_PRECEDENCE)
     public InnerInterceptor dynamicTableNameInnerInterceptor(PersistenceProperties properties) {
         return new DynamicTableNameInnerInterceptor(

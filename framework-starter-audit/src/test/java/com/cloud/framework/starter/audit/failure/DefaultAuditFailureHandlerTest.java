@@ -2,179 +2,81 @@ package com.cloud.framework.starter.audit.failure;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.cloud.framework.audit.AuditPolicy;
+import com.cloud.framework.starter.audit.failure.AuditFailure.Stage;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
 class DefaultAuditFailureHandlerTest {
 
     @Test
-    void shouldCountEveryFailureWhenMeterRegistryPresent() {
-        SimpleMeterRegistry meters = new SimpleMeterRegistry();
-        try (DefaultAuditFailureHandler handler = new DefaultAuditFailureHandler(meters, Runnable::run)) {
-            handler.handle(new AuditFailure(AuditFailure.Stage.BEFORE_INVOKE, new IllegalStateException("one")));
-            handler.handle(new AuditFailure(AuditFailure.Stage.BEFORE_INVOKE, new IllegalStateException("two")));
-            handler.handle(new AuditFailure(AuditFailure.Stage.WRITE, new IllegalArgumentException("three")));
-            assertEquals(2.0, meters.get("framework.audit.failures").tag("stage", "before_invoke").counter().count());
-            assertEquals(1.0, meters.get("framework.audit.failures").tag("stage", "write").counter().count());
-        }
-    }
-
-    @Test
-    void shouldCountDroppedFailureWhenExecutorRejects() {
-        SimpleMeterRegistry meters = new SimpleMeterRegistry();
-        try (DefaultAuditFailureHandler handler = new DefaultAuditFailureHandler(meters, task -> {
-            throw new RejectedExecutionException("full");
-        })) {
-            handler.handle(new AuditFailure(AuditFailure.Stage.AFTER_INVOKE, new IllegalStateException("rejected")));
-            assertEquals(1.0, meters.get("framework.audit.failures").tag("stage", "after_invoke").counter().count());
-            assertEquals(1.0, meters.get("framework.audit.failures.dropped").counter().count());
-        }
-    }
-
-    @Test
-    void shouldKeepFlushingAfterOneFailedTickAndStopOnClose() throws InterruptedException {
-        var timer = new ScheduledThreadPoolExecutor(1);
-        var writes = new CountDownLatch(2);
-        var firstTick = new AtomicBoolean(true);
-        Thread caller = Thread.currentThread();
-        var window = new AuditFailureWindow(() -> {
-            if (Thread.currentThread() == caller) {
-                return 0;
-            }
-            if (firstTick.getAndSet(false)) {
-                throw new IllegalStateException("tick failed");
-            }
-            return TimeUnit.MINUTES.toNanos(1);
-        });
-        try (var handler = new DefaultAuditFailureHandler(null, task -> {
-            task.run();
-            writes.countDown();
-        }, window, timer)) {
-            assertTrue(timer.getQueue().isEmpty());
-            var failure = new AuditFailure(AuditFailure.Stage.WRITE, new IllegalStateException());
-            handler.handle(failure);
-            handler.handle(failure);
-            assertTrue(writes.await(6, TimeUnit.SECONDS));
-        }
-        assertTrue(timer.awaitTermination(2, TimeUnit.SECONDS));
-    }
-
-    @Test
-    void shouldWorkWithoutMeterRegistry() {
-        try (DefaultAuditFailureHandler handler = new DefaultAuditFailureHandler(null, Runnable::run)) {
-            handler.handle(new AuditFailure(AuditFailure.Stage.AFTER_INVOKE, new IllegalStateException("no meter")));
-        }
-    }
-
-    @Test
-    void shouldRestoreWhenFullAndReuseOnlyClaimedSlots() {
-        var now = new AtomicLong();
-        var window = new AuditFailureWindow(now::get);
-        var failure = new AuditFailure(AuditFailure.Stage.WRITE, new IllegalStateException());
-        List<Runnable> queue = new ArrayList<>();
+    void shouldCountEveryFailureWithoutHighCardinalityTags() {
         var meters = new SimpleMeterRegistry();
-        try (var handler = new DefaultAuditFailureHandler(meters, queue::add, window)) {
-            for (int i = 0; i < 1025; i++) {
-                handler.handle(failure);
-                now.addAndGet(TimeUnit.MINUTES.toNanos(1));
-            }
-            assertEquals(1024, queue.size());
-            assertEquals(1, meters.get("framework.audit.failures.dropped").counter().count());
-            queue.get(0).run();
-            queue.get(0).run();
-            handler.flush();
-            assertEquals(1025, queue.size());
-            handler.handle(failure);
-            now.addAndGet(TimeUnit.MINUTES.toNanos(1));
-            handler.flush();
-            assertEquals(1025, queue.size());
-            assertEquals(2, meters.get("framework.audit.failures.dropped").counter().count());
-            assertEquals(1, window.drain(true).get(0).count());
-        } finally {
-            meters.close();
-        }
-    }
-
-    @Test
-    void shouldNotRestoreOrCountRejectionAfterInlineExecution() {
-        var window = new AuditFailureWindow(() -> 0);
-        var meters = new SimpleMeterRegistry();
-        try (var handler = new DefaultAuditFailureHandler(meters, task -> {
-                 task.run();
-                 throw new RejectedExecutionException("already ran");
-             }, window)) {
-            handler.handle(new AuditFailure(AuditFailure.Stage.WRITE, null));
-            assertTrue(window.drain(true).isEmpty());
-            assertNull(meters.find("framework.audit.failures.dropped").counter());
-        } finally {
-            meters.close();
-        }
-    }
-
-    @Test
-    void shouldAttemptPendingOutputEvenWhenTimerShutdownFails() {
-        var timer = new ScheduledThreadPoolExecutor(1) {
-            @Override
-            public void shutdown() {
-                super.shutdown();
-                throw new IllegalStateException("shutdown failed");
-            }
-        };
-        var window = new AuditFailureWindow(() -> 0);
-        List<Runnable> queued = new ArrayList<>();
-        var handler = new DefaultAuditFailureHandler(null, queued::add, window, timer);
         try {
-            handler.handle(new AuditFailure(AuditFailure.Stage.WRITE, null));
-            handler.handle(new AuditFailure(AuditFailure.Stage.WRITE, null));
-            assertThrows(IllegalStateException.class, handler::close);
-            assertTrue(timer.isShutdown());
-            assertTrue(window.isEmpty());
-            handler.close();
-            queued.forEach(Runnable::run);
+            var handler = new DefaultAuditFailureHandler(meters);
+            for (int i = 0; i < 100; i++) {
+                handler.handle(new AuditFailure(AuditPolicy.BEST_EFFORT, Stage.BEFORE_INVOKE,
+                        "source" + i, new IllegalStateException("private-" + i)));
+                handler.handle(new AuditFailure(AuditPolicy.REQUIRED, Stage.WRITE, "writer", null));
+            }
+            assertEquals(2, meters.getMeters().size());
+            assertEquals(100, meters.get("framework.audit.failures")
+                    .tags("policy", "best_effort", "stage", "before_invoke").counter().count());
+            assertEquals(100, meters.get("framework.audit.failures")
+                    .tags("policy", "required", "stage", "write").counter().count());
+            assertNull(meters.find("framework.audit.blocked").counter());
         } finally {
-            timer.shutdownNow();
+            meters.close();
         }
     }
 
     @Test
-    void shouldRetryTimerAfterStartupFailureWithoutLosingFirstSummary() throws InterruptedException {
-        var attempts = new AtomicInteger();
-        var timer = new ScheduledThreadPoolExecutor(1) {
-            @Override
-            public ScheduledFuture<?> scheduleWithFixedDelay(Runnable task, long delay, long period, TimeUnit unit) {
-                if (attempts.incrementAndGet() == 1) {
-                    throw new RejectedExecutionException("transient");
+    void shouldExposeOnlyBoundedTagsAcrossAllPoliciesAndStages() {
+        var meters = new SimpleMeterRegistry();
+        try {
+            var handler = new DefaultAuditFailureHandler(meters);
+            for (AuditPolicy policy : AuditPolicy.values()) {
+                for (Stage stage : Stage.values()) {
+                    for (int i = 0; i < 40; i++) {
+                        handler.handle(new AuditFailure(policy, stage, "method-" + i,
+                                new IllegalArgumentException("detail-" + i)));
+                    }
                 }
-                return super.scheduleWithFixedDelay(task, 1, 1, TimeUnit.DAYS);
             }
-        };
-        var submissions = new AtomicInteger();
-        var failure = new AuditFailure(AuditFailure.Stage.WRITE, null);
-        var handler = new DefaultAuditFailureHandler(null, task -> submissions.incrementAndGet(),
-                new AuditFailureWindow(() -> 0), timer);
-        try (handler) {
-            handler.handle(failure);
-            handler.handle(failure);
-            handler.handle(failure);
-            assertEquals(2, attempts.get());
-            assertEquals(1, submissions.get());
-            assertEquals(1, timer.getQueue().size());
+            var failures = meters.get("framework.audit.failures").counters();
+            assertEquals(6, failures.size());
+            for (var counter : failures) {
+                assertEquals(List.of("policy", "stage"), counter.getId().getTags().stream()
+                        .map(tag -> tag.getKey()).sorted().toList());
+                assertEquals(40, counter.count());
+            }
+            var blocked = meters.get("framework.audit.blocked").counter();
+            assertEquals(1, blocked.getId().getTags().size());
+            assertEquals("before_invoke", blocked.getId().getTag("stage"));
+            assertEquals(40, blocked.count());
+        } finally {
+            meters.close();
         }
-        assertTrue(timer.awaitTermination(5, TimeUnit.SECONDS));
-        handler.handle(failure);
-        assertEquals(2, attempts.get());
+    }
+
+    @Test
+    void shouldStillCountBlocksWhenFailureCounterThrows() {
+        var meters = new SimpleMeterRegistry();
+        try {
+            meters.config().onMeterAdded(meter -> {
+                if (meter.getId().getName().equals("framework.audit.failures")) {
+                    throw new IllegalStateException("unavailable");
+                }
+            });
+            var handler = new DefaultAuditFailureHandler(meters);
+            for (int i = 0; i < 10; i++) {
+                handler.handle(new AuditFailure(AuditPolicy.REQUIRED, Stage.BEFORE_INVOKE, "method", null));
+            }
+            assertEquals(10, meters.get("framework.audit.blocked").tag("stage", "before_invoke").counter().count());
+        } finally {
+            meters.close();
+        }
     }
 }
